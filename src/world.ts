@@ -26,6 +26,8 @@ export const RING_RADIUS = 15;
 export const PLAY_RADIUS = 25;
 export const STATION_COUNT = stations.length;
 export const FOG_COLOR = '#e3a184';
+const FOG_DAY = new THREE.Color(FOG_COLOR);
+const FOG_NIGHT = new THREE.Color('#2f3260');
 /** Campfire sits off to one side of the plaza so it doesn't block the starting view. */
 const FIRE = { x: -2.4, z: -1.6 };
 
@@ -60,10 +62,18 @@ export function createWorld(scene: THREE.Scene) {
   const updaters: ((t: number) => void)[] = [];
   let setGrassDensity = (_: number) => {};
 
+  /** Colours that drift from sunset to night as the valley is repaired. */
+  const shifts: { color: THREE.Color; from: THREE.Color; to: THREE.Color }[] = [];
+  const shifting = (from: string, to: string) => {
+    const color = new THREE.Color(from);
+    shifts.push({ color, from: color.clone(), to: new THREE.Color(to) });
+    return color;
+  };
+
   // --- Sky: dusk gradient, a sun low in the west, first stars overhead ----------
   // The sun sets through a pass in the Rockies; everything that glows takes its cue from here.
   const sunDir = nature.sunDir.value;
-  const sunColor = new THREE.Color('#ffb066');
+  const sunColor = shifting('#ffb066', '#3a2a4a');
   const time = nature.time;
   updaters.push((t) => (time.value = t));
   const sky = new THREE.Mesh(
@@ -73,12 +83,13 @@ export function createWorld(scene: THREE.Scene) {
       depthWrite: false,
       fog: false,
       uniforms: {
-        top: { value: new THREE.Color('#1c2a63') },
-        high: { value: new THREE.Color('#7a6aa6') },
-        mid: { value: new THREE.Color('#e98f78') },
-        bottom: { value: new THREE.Color('#ffcf94') },
+        top: { value: shifting('#1c2a63', '#070b22') },
+        high: { value: shifting('#7a6aa6', '#141d47') },
+        mid: { value: shifting('#e98f78', '#2d3568') },
+        bottom: { value: shifting('#ffcf94', '#6a5480') },
         sunDir: { value: sunDir },
         sunColor: { value: sunColor },
+        sunset: nature.sunset,
         time,
       },
       vertexShader: /* glsl */ `
@@ -89,7 +100,7 @@ export function createWorld(scene: THREE.Scene) {
         }`,
       fragmentShader: /* glsl */ `
         uniform vec3 top; uniform vec3 high; uniform vec3 mid; uniform vec3 bottom;
-        uniform vec3 sunDir; uniform vec3 sunColor; uniform float time;
+        uniform vec3 sunDir; uniform vec3 sunColor; uniform float time; uniform float sunset;
         varying vec3 vDir;
         ${NOISE_GLSL}
         float hash(vec3 p) {
@@ -109,13 +120,13 @@ export function createWorld(scene: THREE.Scene) {
           // Warm scatter around the sun, a tight corona, then the disc itself (HDR so it blooms).
           float s = max(dot(d, sunDir), 0.0);
           c += sunColor * (0.3 * pow(s, 5.0) + 0.55 * pow(s, 48.0));
-          c = mix(c, vec3(4.6, 3.5, 2.0), smoothstep(0.99885, 0.9992, s));
+          c = mix(c, vec3(4.6, 3.5, 2.0), smoothstep(0.99885, 0.9992, s) * sunset);
 
           // Stars fade in where the sky has gone dark.
           vec3 cell = d * 190.0;
           float n = hash(floor(cell));
           float star = step(0.9965, n) * (1.0 - smoothstep(0.0, 0.42, length(fract(cell) - 0.5)));
-          star *= smoothstep(0.16, 0.5, h) * (0.55 + 0.45 * sin(time * 1.7 + n * 400.0));
+          star *= smoothstep(mix(0.0, 0.16, sunset), mix(0.2, 0.5, sunset), h) * (1.9 - 0.9 * sunset) * (0.55 + 0.45 * sin(time * 1.7 + n * 400.0));
           c += vec3(1.0, 0.95, 0.85) * star * 1.6;
 
           // Long streaks of evening cloud, lit from below where they face the sun.
@@ -125,9 +136,9 @@ export function createWorld(scene: THREE.Scene) {
             float n0 = nFbm(cq * 1.5);
             float cover = smoothstep(0.5, 0.74, n0) * smoothstep(0.03, 0.2, h) * (1.0 - 0.55 * smoothstep(0.45, 0.9, h));
             float lit = clamp((n0 - nFbm(cq * 1.5 + sunDir.xz * vec2(0.16, 0.3))) * 3.2 + 0.5, 0.0, 1.0);
-            vec3 cloud = mix(mix(high, mid, 0.35) * 0.82, vec3(1.25, 0.66, 0.46), lit * (0.45 + 0.55 * west));
+            vec3 cloud = mix(mix(high, mid, 0.35) * 0.82, mix(vec3(0.13, 0.15, 0.3), vec3(1.25, 0.66, 0.46), sunset), lit * (0.45 + 0.55 * west));
             cloud += sunColor * pow(s, 10.0) * 0.8;
-            c = mix(c, cloud, cover * 0.85);
+            c = mix(c, cloud, cover * mix(0.5, 0.85, sunset));
           }
 
           gl_FragColor = vec4(c, 1.0);
@@ -290,13 +301,13 @@ export function createWorld(scene: THREE.Scene) {
       uniforms: {
         sunDir: { value: sunDir },
         sunColor: { value: sunColor },
-        haze: { value: new THREE.Color(FOG_COLOR) },
-        rockLit: { value: new THREE.Color('#d98576') },
-        rockShade: { value: new THREE.Color('#444677') },
-        hillLit: { value: new THREE.Color('#9a9a5c') },
-        hillShade: { value: new THREE.Color('#3c5458') },
-        snowLit: { value: new THREE.Color('#ffe3d2') },
-        snowShade: { value: new THREE.Color('#9499d6') },
+        haze: { value: shifting(FOG_COLOR, '#3b3a68') },
+        rockLit: { value: shifting('#d98576', '#4d5590') },
+        rockShade: { value: shifting('#444677', '#1a2048') },
+        hillLit: { value: shifting('#9a9a5c', '#31456a') },
+        hillShade: { value: shifting('#3c5458', '#18243f') },
+        snowLit: { value: shifting('#ffe3d2', '#a9b8ee') },
+        snowShade: { value: shifting('#9499d6', '#4a568f') },
       },
       vertexShader: /* glsl */ `
         attribute float aT; attribute float aKind;
@@ -571,6 +582,14 @@ export function createWorld(scene: THREE.Scene) {
       scene.add(grass.mesh, ...createFlowers(rand, 420, (x, z) => onTrail(x, z) || blocked(x, z)));
       setGrassDensity = grass.setDensity;
     },
+    /** 0 = the sunset you arrive at, 1 = night with the valley lit by what you repaired. */
+    setNight(k: number) {
+      for (const s of shifts) s.color.lerpColors(s.from, s.to, k);
+      nature.sunset.value = 1 - clamp(k * 1.25, 0, 1);
+      (scene.fog as THREE.Fog).color.copy(FOG_DAY).lerp(FOG_NIGHT, k);
+    },
+    /** Lights of the skyline on the horizon. */
+    setCity: (k: number) => void (cityMat.emissiveIntensity = 0.03 + 2.2 * k),
     setGrassDensity: (k: number) => setGrassDensity(k),
     /** Image-based light from our own sky, so metal and glass have something to reflect. */
     bakeEnvironment(renderer: THREE.WebGLRenderer) {

@@ -7,7 +7,7 @@ export interface DriveInput {
   jump: boolean;
 }
 
-/** Arcade bike physics: heading + speed on a flat plane, with a hop. */
+/** Arcade bike physics: heading + speed on a flat plane, with a hop and the odd ramp. */
 export class Rider {
   readonly maxSpeed = 13;
   speed = 0;
@@ -18,13 +18,19 @@ export class Rider {
   /** 1 right after landing, decays to 0 — drives the suspension squash. */
   landing = 0;
   bumped = false;
+  /** Rise over run of whatever the bike stands on, along its heading. */
+  slope = 0;
+  /** Vertical speed gained from riding uphill; becomes the launch off a lip. */
+  private climb = 0;
 
   constructor(
     readonly pos: THREE.Vector3,
     public heading: number,
   ) {}
 
-  update(dt: number, input: DriveInput, colliders: Collider[], radius: number) {
+  update(dt: number, input: DriveInput, colliders: Collider[], radius: number, groundAt: (x: number, z: number) => number) {
+    const fromX = this.pos.x;
+    const fromZ = this.pos.z;
     const { throttle, steer } = input;
     const control = this.grounded ? 1 : 0.35;
 
@@ -68,20 +74,44 @@ export class Rider {
       if (outward * this.speed > 0) this.speed *= 0.6;
     }
 
+    // Riding into the back or side of a jump is a wall, not a slope.
+    let ground = groundAt(this.pos.x, this.pos.z);
+    if (ground > this.y + 0.42) {
+      this.pos.x = fromX;
+      this.pos.z = fromZ;
+      this.speed *= -0.25;
+      this.bumped = true;
+      ground = groundAt(fromX, fromZ);
+    }
+
     if (input.jump && this.grounded) {
-      this.vy = 7.2;
+      this.vy = 7.2 + Math.max(0, this.climb) * 0.6;
       this.grounded = false;
+    } else if (this.grounded) {
+      if (ground < this.y - 0.16) {
+        // The ground fell away: keep the upward speed the slope gave us.
+        this.vy = Math.max(0, this.climb);
+        this.grounded = false;
+      } else {
+        this.climb = dt > 0 ? clamp((ground - this.y) / dt, -8, 7.5) : 0;
+        this.y = ground;
+      }
     }
     if (!this.grounded) {
       this.vy -= 24 * dt;
       this.y += this.vy * dt;
-      if (this.y <= 0) {
-        this.y = 0;
+      if (this.y <= ground) {
+        this.y = ground;
         this.vy = 0;
+        this.climb = 0;
         this.grounded = true;
         this.landing = 1;
       }
     }
+    const reach = 0.5;
+    this.slope = this.grounded
+      ? (groundAt(this.pos.x + Math.sin(this.heading) * reach, this.pos.z + Math.cos(this.heading) * reach) - groundAt(this.pos.x - Math.sin(this.heading) * reach, this.pos.z - Math.cos(this.heading) * reach)) / (reach * 2)
+      : 0;
     this.landing = Math.max(0, this.landing - dt * 4);
   }
 }

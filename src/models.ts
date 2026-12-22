@@ -3,7 +3,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { StationKind } from './content';
 import { NOISE_GLSL, pineGeometry, rockGeometry } from './nature';
-import { rng, type Collider } from './world';
+import { clamp, rng, type Collider } from './world';
 
 // Everything here is built from primitives — no model files to download.
 
@@ -143,6 +143,22 @@ function signTexture(text: string, bg: string, fg: string) {
   });
 }
 
+/** What the monitors show until the bug is caught. */
+function crashTexture() {
+  return canvasTexture(512, 320, (ctx) => {
+    ctx.fillStyle = '#7f1020';
+    ctx.fillRect(0, 0, 512, 320);
+    ctx.fillStyle = '#ffd9d9';
+    ctx.font = 'bold 96px ui-monospace, Menlo, monospace';
+    ctx.fillText(':(', 36, 118);
+    ctx.font = 'bold 40px ui-monospace, Menlo, monospace';
+    ctx.fillText('BUILD FAILED', 36, 196);
+    ctx.fillStyle = '#ff9c9c';
+    ctx.font = '26px ui-monospace, Menlo, monospace';
+    ctx.fillText('1 bug at large', 36, 246);
+  });
+}
+
 function codeTexture(seed: number) {
   let s = seed;
   const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
@@ -174,6 +190,7 @@ export interface Motorbike {
   lean: THREE.Group;
   wheels: THREE.Group[];
   taillight: THREE.MeshStandardMaterial;
+  headlamp: THREE.MeshStandardMaterial;
 }
 
 function spokedWheel(o: { radius: number; tire: number; knobs: number; spokes: number; rim: THREE.Material; hub: number; disc: boolean }) {
@@ -267,7 +284,8 @@ export function buildMotorbike({ body, accent, rider }: { body: string; accent: 
     add(lean, box(0.14, 0.03, 0.07, 0.01), alloy, sx * 0.2, 0.6, 0.02);
   }
   add(lean, sculpt([[0.6, 1.5], [0.67, 1.46], [0.76, 1.24], [0.7, 1.16], [0.6, 1.2]], 0.28, 0.03), accentMat);
-  add(lean, new THREE.SphereGeometry(0.085, 20, 12).scale(1.15, 0.9, 0.45), glow('#fff4c8', 2.5), 0, 1.32, 0.735);
+  const headlamp = glow('#fff4c8', 2.5).clone();
+  add(lean, new THREE.SphereGeometry(0.085, 20, 12).scale(1.15, 0.9, 0.45), headlamp, 0, 1.32, 0.735);
   const taillight = glow('#ff3b3b', 1.8).clone();
   add(lean, box(0.16, 0.06, 0.05, 0.015), taillight, 0, 1.29, -1.22).rotation.x = -0.3;
   // Drive chain and sprocket
@@ -355,10 +373,12 @@ export function buildMotorbike({ body, accent, rider }: { body: string; accent: 
   }
 
   compact(root);
-  return { root, lean, wheels, taillight };
+  return { root, lean, wheels, taillight, headlamp };
 }
 
 function buildCar(color: string) {
+  const lamps = [glow('#fff6d5', 2).clone(), glow('#ff3030', 1.6).clone()];
+  let loose = new THREE.Group();
   const g = new THREE.Group();
   const paint = mat(color, { metalness: 0.25, roughness: 0.26 });
   const chrome = mat('#dfe3e9', { metalness: 0.95, roughness: 0.16 });
@@ -405,22 +425,35 @@ function buildCar(color: string) {
   add(g, box(0.42, 0.14, 0.02, 0.005), mat('#f1f1ee'), 0, 0.58, -1.955);
   for (const x of [-0.66, 0.66]) {
     add(g, new THREE.CylinderGeometry(0.125, 0.125, 0.06, 24).rotateX(Math.PI / 2), chrome, x, 0.66, 1.94);
-    add(g, new THREE.SphereGeometry(0.1, 20, 12).scale(1, 1, 0.4), glow('#fff6d5', 2), x, 0.66, 1.965);
-    add(g, box(0.34, 0.12, 0.05, 0.02), glow('#ff3030', 1.6), x, 0.74, -1.95);
+    add(g, new THREE.SphereGeometry(0.1, 20, 12).scale(1, 1, 0.4), lamps[0], x, 0.66, 1.965);
+    add(g, box(0.34, 0.12, 0.05, 0.02), lamps[1], x, 0.74, -1.95);
   }
   for (const x of [-0.8, 0.8])
     for (const z of [-1.2, 1.2]) {
-      const out = Math.sign(x);
-      add(g, new THREE.TorusGeometry(0.285, 0.095, 12, 32).rotateY(Math.PI / 2).scale(1.25, 1, 1), mat('#1b1c20', { roughness: 0.9 }), x, 0.38, z);
-      add(g, new THREE.CylinderGeometry(0.235, 0.235, 0.16, 28).rotateZ(Math.PI / 2), mat('#3b3e45', { metalness: 0.6, roughness: 0.4 }), x, 0.38, z);
-      add(g, new THREE.TorusGeometry(0.225, 0.018, 8, 30).rotateY(Math.PI / 2), chrome, x + out * 0.09, 0.38, z);
-      for (let i = 0; i < 5; i++) {
-        const a = (i / 5) * Math.PI * 2;
-        tube(g, v(x + out * 0.1, 0.38, z), v(x + out * 0.085, 0.38 + Math.cos(a) * 0.22, z + Math.sin(a) * 0.22), 0.034, chrome, 0.026);
+      const w = buildCarWheel(Math.sign(x));
+      w.position.set(x, 0.38, z);
+      g.add(w);
+      // The one that has gone missing; its brake disc stays behind on the car.
+      if (x < 0 && z < 0) {
+        loose = live(w);
+        add(g, new THREE.CylinderGeometry(0.17, 0.17, 0.05, 28).rotateZ(Math.PI / 2), mat('#8d929b', { metalness: 0.9, roughness: 0.4 }), x + 0.02, 0.38, z);
       }
-      add(g, new THREE.SphereGeometry(0.05, 14, 10), chrome, x + out * 0.105, 0.38, z);
     }
-  return g;
+  return { group: g, lamps, loose };
+}
+
+function buildCarWheel(out: number) {
+  const w = new THREE.Group();
+  const chrome = mat('#dfe3e9', { metalness: 0.95, roughness: 0.16 });
+  add(w, new THREE.TorusGeometry(0.285, 0.095, 12, 32).rotateY(Math.PI / 2).scale(1.25, 1, 1), mat('#1b1c20', { roughness: 0.9 }));
+  add(w, new THREE.CylinderGeometry(0.235, 0.235, 0.16, 28).rotateZ(Math.PI / 2), mat('#3b3e45', { metalness: 0.6, roughness: 0.4 }));
+  add(w, new THREE.TorusGeometry(0.225, 0.018, 8, 30).rotateY(Math.PI / 2), chrome, out * 0.09);
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    tube(w, v(out * 0.1, 0, 0), v(out * 0.085, Math.cos(a) * 0.22, Math.sin(a) * 0.22), 0.034, chrome, 0.026);
+  }
+  add(w, new THREE.SphereGeometry(0.05, 14, 10), chrome, out * 0.105);
+  return w;
 }
 
 function buildMountainBike(color: string) {
@@ -472,7 +505,8 @@ export interface Prop {
   colliders: Collider[];
   /** Extra floor area to keep free of grass, in local space. */
   clear?: Collider[];
-  update?: (t: number) => void;
+  /** `k` is the state of repair: 0 broken, 1 as good as new, in between while it is being fixed. */
+  update?: (t: number, k: number) => void;
 }
 
 const steelMat = () => mat('#c9ced6', { metalness: 0.9, roughness: 0.28 });
@@ -538,9 +572,10 @@ const builders: Record<StationKind, () => Prop> = {
     const casing = mat('#39405c', { metalness: 0.5, roughness: 0.4 });
     add(g, new THREE.CylinderGeometry(1.15, 1.3, 0.16, 48), darkMat(), 0, 0.08, 0);
     add(g, new THREE.CylinderGeometry(0.62, 0.98, 0.7, 48), casing, 0, 0.5, 0);
-    add(g, new THREE.TorusGeometry(0.99, 0.03, 8, 64).rotateX(Math.PI / 2), glow('#a78bfa', 1.8), 0, 0.19, 0);
+    const halo = glow('#a78bfa', 1.8).clone();
+    add(g, new THREE.TorusGeometry(0.99, 0.03, 8, 64).rotateX(Math.PI / 2), halo, 0, 0.19, 0);
     add(g, new THREE.CylinderGeometry(0.72, 0.62, 0.1, 48), steelMat(), 0, 0.9, 0);
-    add(g, new THREE.TorusGeometry(0.6, 0.035, 8, 64).rotateX(Math.PI / 2), glow('#c4b5fd', 2.2), 0, 0.96, 0);
+    add(g, new THREE.TorusGeometry(0.6, 0.035, 8, 64).rotateX(Math.PI / 2), halo, 0, 0.96, 0);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       tube(g, v(Math.sin(a) * 1.02, 0.14, Math.cos(a) * 1.02), v(Math.sin(a) * 0.66, 0.86, Math.cos(a) * 0.66), 0.035, steelMat());
@@ -548,11 +583,14 @@ const builders: Record<StationKind, () => Prop> = {
 
     // The mind itself: a plasma orb inside a neural lattice.
     const brain = live(new THREE.Group());
+    let spin = 0;
+    let last = 0;
     const time = { value: 0 };
+    const power = { value: 0 };
     const orb = new THREE.Mesh(
       new THREE.SphereGeometry(0.7, 48, 32),
       new THREE.ShaderMaterial({
-        uniforms: { time },
+        uniforms: { time, power },
         vertexShader: /* glsl */ `
           varying vec3 vP; varying vec3 vN; varying vec3 vV;
           void main() {
@@ -563,7 +601,7 @@ const builders: Record<StationKind, () => Prop> = {
             gl_Position = projectionMatrix * mv;
           }`,
         fragmentShader: /* glsl */ `
-          uniform float time;
+          uniform float time; uniform float power;
           varying vec3 vP; varying vec3 vN; varying vec3 vV;
           ${NOISE_GLSL}
           void main() {
@@ -574,6 +612,8 @@ const builders: Record<StationKind, () => Prop> = {
             float rim = pow(1.0 - max(dot(normalize(vN), normalize(vV)), 0.0), 2.4);
             vec3 c = mix(vec3(0.07, 0.02, 0.24), vec3(0.42, 0.14, 0.95), smoothstep(0.25, 0.75, a));
             c += vec3(1.5, 0.8, 2.3) * vein * 0.75 + vec3(0.75, 0.5, 1.7) * rim;
+            // Unpowered it is just a dull glass ball.
+            c = mix(vec3(0.05, 0.05, 0.08) + 0.14 * rim, c, power);
             gl_FragColor = vec4(c, 1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
@@ -631,12 +671,23 @@ const builders: Record<StationKind, () => Prop> = {
         { x: 0, z: 0, r: 1.1 },
         { x: 1.9, z: -0.3, r: 0.7 },
       ],
-      update(t) {
+      update(t, k) {
         time.value = t;
-        brain.position.y = 2.35 + Math.sin(t * 1.6) * 0.09;
-        lattice.rotation.set(t * 0.17, t * 0.32, 0);
-        orbits.forEach((o, i) => (o.rotation.y = t * (1.2 + i * 0.5) * (i % 2 ? -1 : 1)));
-        leds.forEach((l, i) => (l.emissiveIntensity = Math.sin(t * (3 + i * 1.7) + i) > 0.2 ? 2.4 : 0.2));
+        power.value = k;
+        spin += (t - last) * k;
+        last = t;
+        brain.position.y = 1.72 + k * (0.63 + Math.sin(t * 1.6) * 0.09);
+        lattice.scale.setScalar(0.74 + k * 0.26);
+        lattice.rotation.set(spin * 0.17, spin * 0.32, 0);
+        halo.emissiveIntensity = 0.05 + 2.1 * k;
+        orbits.forEach((o, i) => {
+          o.rotation.y = spin * (1.2 + i * 0.5) * (i % 2 ? -1 : 1);
+          o.parent!.visible = k > 0.4;
+        });
+        leds.forEach((l, i) => {
+          l.emissive.set(k < 0.5 ? '#ff3b30' : i % 2 ? '#4ade80' : '#a78bfa');
+          l.emissiveIntensity = k < 0.5 ? (i === 3 && Math.sin(t * 5) > 0 ? 2.4 : 0) : Math.sin(t * (3 + i * 1.7) + i) > 0.2 ? 2.4 : 0.2;
+        });
       },
     };
   },
@@ -658,6 +709,8 @@ const builders: Record<StationKind, () => Prop> = {
     }
     // Two monitors, turned in towards the chair
     const shellMat = mat('#1d1f26', { roughness: 0.4 });
+    const crash = new THREE.MeshBasicMaterial({ map: crashTexture(), toneMapped: false });
+    const errors: THREE.Mesh[] = [];
     const screenAt = (x: number, turn: number, w: number, seed: number) => {
       const mon = new THREE.Group();
       mon.position.set(x, 1.0, -0.32);
@@ -671,6 +724,10 @@ const builders: Record<StationKind, () => Prop> = {
       );
       face.position.set(0, 0.75, 0.027);
       mon.add(face);
+      const error = live(new THREE.Mesh(face.geometry.clone(), crash));
+      error.position.set(0, 0.75, 0.031);
+      mon.add(error);
+      errors.push(error);
       g.add(mon);
       return mon;
     };
@@ -720,8 +777,12 @@ const builders: Record<StationKind, () => Prop> = {
     return {
       group: g,
       colliders: [{ x: -0.6, z: 0, r: 1.1 }, { x: 0.7, z: 0, r: 1.1 }, { x: 0, z: 1.1, r: 0.5 }],
-      update(t) {
-        cursor.visible = Math.sin(t * 5.2) > 0;
+      update(t, k) {
+        // Flickers between red and code while the fix goes in.
+        const down = k < 1 && Math.sin(k * 40) > k * 2 - 1;
+        for (const e of errors) e.visible = down;
+        crash.color.setScalar(0.75 + Math.sin(t * 4) * 0.25);
+        cursor.visible = !down && Math.sin(t * 5.2) > 0;
         steam.forEach(({ puff, material }, i) => {
           const u = (t * 0.3 + i / steam.length) % 1;
           puff.position.set(-1.2 + Math.sin(u * 5 + i) * 0.04, 1.22 + u * 0.5, 0.25 + Math.cos(u * 4 + i) * 0.03);
@@ -765,9 +826,9 @@ const builders: Record<StationKind, () => Prop> = {
     }
     add(g, box(0.18, 0.16, 2.9, 0.03), lift, 0, 2.72, 0);
     const car = buildCar('#c8352b');
-    car.rotation.y = Math.PI / 2;
-    car.position.y = 0.72;
-    g.add(car);
+    car.group.rotation.y = Math.PI / 2;
+    car.group.position.y = 0.72;
+    g.add(car.group);
     // Work light under the car
     add(g, new THREE.SphereGeometry(0.07, 14, 10), glow('#ffe9b8', 2.5), 0.5, 0.26, 0.6);
     add(g, box(0.16, 0.1, 0.16, 0.02), darkMat(), 0.5, 0.14, 0.6);
@@ -822,7 +883,14 @@ const builders: Record<StationKind, () => Prop> = {
         { x: -1.6, z: -0.2, r: 2.7 },
         { x: 1.8, z: -0.2, r: 2.7 },
       ],
-      update(t) {
+      update(t, k) {
+        car.loose.visible = k > 0;
+        car.loose.position.x = -0.8 - (1 - k) * 0.7;
+        car.loose.rotation.x = (1 - k) * 14;
+        // Lights blink twice, like a car that has just been unlocked.
+        const on = k === 1 ? 1 : k > 0.5 && Math.sin(k * 38) > 0 ? 1 : 0;
+        car.lamps[0].emissiveIntensity = 0.05 + on * 2;
+        car.lamps[1].emissiveIntensity = 0.05 + on * 1.6;
         wrench.rotation.y = t * 1.2;
         wrench.rotation.z = Math.sin(t * 0.8) * 0.3;
         wrench.position.y = 3.95 + Math.sin(t * 1.5) * 0.12;
@@ -834,8 +902,9 @@ const builders: Record<StationKind, () => Prop> = {
     const g = new THREE.Group();
     add(g, new THREE.CylinderGeometry(2.05, 2.15, 0.14, 64), darkMat(), 0, 0.07, 0);
     const table = live(new THREE.Group());
+    const rim = glow('#f43f5e', 2).clone();
     add(table, new THREE.CylinderGeometry(1.9, 1.9, 0.14, 64), mat('#565a66', { metalness: 0.6, roughness: 0.38 }), 0, 0.19, 0);
-    add(table, new THREE.TorusGeometry(1.86, 0.028, 8, 80).rotateX(Math.PI / 2), glow('#f43f5e', 2), 0, 0.265, 0);
+    add(table, new THREE.TorusGeometry(1.86, 0.028, 8, 80).rotateX(Math.PI / 2), rim, 0, 0.265, 0);
     for (const r of [1.2, 1.55]) add(table, new THREE.TorusGeometry(r, 0.008, 4, 72).rotateX(Math.PI / 2), mat('#3a3d47'), 0, 0.262, 0);
     const bike = buildMotorbike({ body: '#e11d48', accent: '#f1ece4', rider: false });
     bike.root.scale.setScalar(1.35);
@@ -852,7 +921,30 @@ const builders: Record<StationKind, () => Prop> = {
     add(helmet, new THREE.TorusGeometry(0.223, 0.018, 6, 30, Math.PI).rotateY(Math.PI / 2).scale(1.3, 1.03, 1.08), mat('#e11d48', { roughness: 0.34 }));
     table.add(helmet);
     g.add(table);
-    return { group: g, colliders: [{ x: 0, z: 0, r: 2.0 }], update: (t) => (table.rotation.y = t * 0.32) };
+    const smoke = puffs(bike.root, 4, 0.07, '#efe7e0', 0.5);
+    let turn = 0.5;
+    let last = 0;
+    return {
+      group: g,
+      colliders: [{ x: 0, z: 0, r: 2.0 }],
+      update(t, k) {
+        turn += (t - last) * 0.32 * k;
+        last = t;
+        table.rotation.y = turn;
+        // Coughs, catches, then settles into an idle you can see.
+        const running = k > 0.35 ? 1 : 0;
+        bike.lean.position.y = running * Math.sin(t * 46) * (k < 1 ? 0.02 : 0.004);
+        bike.headlamp.emissiveIntensity = 0.04 + 2.5 * running;
+        bike.taillight.emissiveIntensity = 0.04 + 1.8 * running;
+        rim.emissiveIntensity = 0.15 + 1.85 * k;
+        smoke.forEach(({ puff, material }, i) => {
+          const u = (t * 0.8 + i / smoke.length) % 1;
+          puff.position.set(0.22, 1.14 + u * 0.35, -1.1 - u * 0.8);
+          puff.scale.setScalar(0.6 + u * 2.4);
+          material.opacity = running * (1 - u) * (k < 1 ? 0.8 : 0.3);
+        });
+      },
+    };
   },
 
   trail() {
@@ -871,10 +963,12 @@ const builders: Record<StationKind, () => Prop> = {
     add(g, moundGeo, mat('#a5794d', { roughness: 1 }));
     // Wooden kicker leading up the mound
     const plank = mat('#c39159', { roughness: 0.8 });
+    const planks: { mesh: THREE.Mesh; y: number }[] = [];
     for (let i = 0; i < 9; i++) {
       const u = i / 8;
-      const p = add(g, box(1.0, 0.055, 0.2, 0.015), i % 3 === 1 ? mat('#b07f49', { roughness: 0.8 }) : plank, -1.55 + u * 0.1, 0.16 + u * u * 0.85, 2.35 - u * 1.55);
+      const p = live(add(g, box(1.0, 0.055, 0.2, 0.015), i % 3 === 1 ? mat('#b07f49', { roughness: 0.8 }) : plank, -1.55 + u * 0.1, 0.16 + u * u * 0.85, 2.35 - u * 1.55));
       p.rotation.x = 0.12 + u * 0.75;
+      planks.push({ mesh: p, y: p.position.y });
     }
     for (const sx of [-1, 1]) {
       tube(g, v(-1.5 + sx * 0.42, 0, 0.95), v(-1.5 + sx * 0.42, 0.95, 0.88), 0.045, mat('#8d5d3c', { roughness: 0.85 }));
@@ -910,15 +1004,24 @@ const builders: Record<StationKind, () => Prop> = {
       g.add(tree);
       return tree;
     });
-    // Trail marker post with a green-circle blaze
+    // Trail marker post: red while the jump is closed, green once it is open
+    const blaze = glow('#22c55e', 0.5).clone();
     add(g, box(0.15, 1.35, 0.15, 0.02), mat('#8d5d3c', { roughness: 0.85 }), 1.75, 0.67, 1.95);
     add(g, box(0.52, 0.34, 0.05, 0.02), mat('#f1e4c8'), 1.75, 1.12, 2.04);
-    add(g, new THREE.CylinderGeometry(0.1, 0.1, 0.03, 28).rotateX(Math.PI / 2), glow('#22c55e', 0.5), 1.75, 1.12, 2.07);
+    add(g, new THREE.CylinderGeometry(0.1, 0.1, 0.03, 28).rotateX(Math.PI / 2), blaze, 1.75, 1.12, 2.07);
     return {
       group: g,
       colliders: [{ x: 0, z: 0, r: 2.2 }],
       clear: [{ x: -1.5, z: 1.8, r: 0.9 }],
-      update(t) {
+      update(t, k) {
+        planks.forEach(({ mesh, y }, i) => {
+          // Two loose boards are all that is left of it at first.
+          const u = i === 0 || i === 3 ? 1 : clamp(k * 1.9 - (i / planks.length) * 0.9, 0, 1);
+          mesh.visible = u > 0;
+          mesh.position.y = y + (1 - u) * (1 - u) * 2.2;
+        });
+        blaze.color.set(k < 1 ? '#ef4444' : '#22c55e');
+        blaze.emissive.copy(blaze.color);
         pines.forEach((tree, i) => {
           tree.rotation.z = Math.sin(t * 1.35 + i * 2.1) * 0.018;
           tree.rotation.x = Math.cos(t * 1.05 + i) * 0.012;
@@ -1047,9 +1150,12 @@ const builders: Record<StationKind, () => Prop> = {
         { x: -1.75, z: 1.25, r: 0.75 },
       ],
       clear: [{ x: 0, z: -0.1, r: 3.15 }],
-      update(t) {
-        towerBeaconMat.color.setRGB(1, 0.23, 0.19).multiplyScalar(Math.sin(t * 2.2) > 0.2 ? 3.8 : 0.35);
-        deckGlow.emissiveIntensity = 1.0 + Math.sin(t * 1.4) * 0.22;
+      update(t, k) {
+        // Power comes back in fits and starts.
+        const lit = k === 1 ? 1 : k * (Math.sin(k * 60) > -0.2 ? 1 : 0.1);
+        glass.emissiveIntensity = 1.5 * lit;
+        towerBeaconMat.color.setRGB(1, 0.23, 0.19).multiplyScalar(k > 0.7 && Math.sin(t * 2.2) > 0.2 ? 3.8 : 0.2);
+        deckGlow.emissiveIntensity = 0.02 + lit * (1.0 + Math.sin(t * 1.4) * 0.22);
       },
     };
   },
@@ -1103,6 +1209,13 @@ const builders: Record<StationKind, () => Prop> = {
     add(g, new THREE.CylinderGeometry(0.22, 0.22, 0.05, 28).rotateX(Math.PI / 2).rotateY(Math.PI / 2), winGlow, 1.5, 2.3, 0);
     add(g, new THREE.TorusGeometry(0.23, 0.035, 8, 28).rotateY(Math.PI / 2), trim, 1.52, 2.3, 0);
     const smoke = puffs(g, 6, 0.2, '#f3e4d8', 0.5);
+    // Blue tarp over the leak, held down with two battens
+    const tarp = live(new THREE.Group());
+    tarp.position.set(-0.75, 2.56, 0.74);
+    tarp.rotation.x = pitch;
+    add(tarp, box(1.25, 0.035, 1.05, 0.012), mat('#2f7fd0', { roughness: 0.5 }), 0, 0.09, 0);
+    for (const z of [-0.38, 0.38]) add(tarp, box(1.35, 0.05, 0.07, 0.012), mat('#c99655', { roughness: 0.7 }), 0, 0.12, z);
+    g.add(tarp);
     // Ladder leaning on the wall
     const ladderMat = mat('#c99655', { roughness: 0.7 });
     for (const z of [0.4, 0.9]) tube(g, v(2.3, 0, z), v(1.6, 2.15, z), 0.035, ladderMat);
@@ -1132,13 +1245,18 @@ const builders: Record<StationKind, () => Prop> = {
         { x: -2.4, z: 1.0, r: 0.7 },
       ],
       clear: [{ x: 0, z: 1.5, r: 0.8 }],
-      update(t) {
-        winGlow.emissiveIntensity = 0.95 + Math.sin(t * 2.1) * 0.08;
+      update(t, k) {
+        winGlow.emissiveIntensity = 0.03 + clamp(k * 2 - 1, 0, 1) * (1.15 + Math.sin(t * 2.1) * 0.08);
+        // The tarp slides off the roof and blows away.
+        tarp.visible = k < 1;
+        tarp.position.set(-0.75 - k * k * 1.5, 2.56 + Math.sin(k * Math.PI) * 0.7 - k * k * 1.2, 0.74 + k * 1.7);
+        tarp.rotation.set(pitch + k * 2.4, 0, k * 0.9);
+        tarp.scale.setScalar(1 - k * k * 0.9);
         smoke.forEach(({ puff, material }, i) => {
           const u = (t * 0.17 + i / smoke.length) % 1;
           puff.position.set(0.85 + u * u * 1.0 + Math.sin(u * 4 + i) * 0.08, 3.65 + u * 1.8, -0.4 + Math.cos(u * 3 + i) * 0.08);
           puff.scale.setScalar(0.6 + u * 2.2);
-          material.opacity = Math.min(1, u * 6) * (1 - u) * 0.55;
+          material.opacity = Math.min(1, u * 6) * (1 - u) * 0.55 * k;
         });
       },
     };
@@ -1204,10 +1322,11 @@ const builders: Record<StationKind, () => Prop> = {
     }
     g.add(bench);
     // Lantern post to read letters by
+    const lantern = glow('#ffd58a', 2.2).clone();
     tube(g, v(1.25, 0, -0.5), v(1.25, 2.1, -0.5), 0.04, iron, 0.03);
     pipe(g, [v(1.25, 2.1, -0.5), v(1.22, 2.3, -0.48), v(1.05, 2.33, -0.38), v(0.98, 2.2, -0.34)], 0.02, iron);
     add(g, new THREE.CylinderGeometry(0.06, 0.14, 0.09, 20), iron, 0.98, 2.16, -0.34);
-    add(g, new THREE.SphereGeometry(0.095, 18, 12), glow('#ffd58a', 2.2), 0.98, 2.06, -0.34);
+    add(g, new THREE.SphereGeometry(0.095, 18, 12), lantern, 0.98, 2.06, -0.34);
     return {
       group: g,
       colliders: [
@@ -1215,8 +1334,11 @@ const builders: Record<StationKind, () => Prop> = {
         { x: -1.6, z: 0.3, r: 0.8 },
         { x: 1.25, z: -0.5, r: 0.2 },
       ],
-      update(t) {
-        flag.rotation.x = -0.3 + Math.sin(t * 2) * 0.35;
+      update(t, k) {
+        flag.rotation.x = (1 - k) * 1.75 + k * (-0.1 + Math.sin(t * 2) * 0.12);
+        env.visible = k > 0;
+        env.scale.setScalar(Math.max(0.001, k));
+        lantern.emissiveIntensity = 0.05 + 2.2 * k;
         env.rotation.y = Math.sin(t * 0.9) * 0.6;
         env.position.y = 2.75 + Math.sin(t * 1.7) * 0.12;
       },
@@ -1228,4 +1350,120 @@ export function buildStationProp(kind: StationKind): Prop {
   const prop = builders[kind]();
   compact(prop.group);
   return prop;
+}
+
+// --- Quest parts and jumps ---------------------------------------------------------
+
+/** The missing part for each stop, roughly 0.8 units across and centred on the origin. */
+const parts: Record<StationKind, (g: THREE.Group) => void> = {
+  ai(g) {
+    add(g, box(0.62, 0.1, 0.62, 0.03), mat('#2b2f45', { roughness: 0.4 }));
+    add(g, box(0.36, 0.13, 0.36, 0.03), glow('#a78bfa', 1.4));
+    for (let i = 0; i < 6; i++)
+      for (const s of [-1, 1]) {
+        add(g, box(0.05, 0.04, 0.14, 0.01), mat('#e2b84c', { metalness: 0.9, roughness: 0.25 }), -0.24 + i * 0.096, -0.01, s * 0.36);
+        add(g, box(0.14, 0.04, 0.05, 0.01), mat('#e2b84c', { metalness: 0.9, roughness: 0.25 }), s * 0.36, -0.01, -0.24 + i * 0.096);
+      }
+  },
+  code(g) {
+    // A beetle, head towards +Z
+    const shell = mat('#38bdf8', { metalness: 0.45, roughness: 0.22 });
+    const dark = mat('#1b2233', { roughness: 0.4 });
+    add(g, new THREE.SphereGeometry(0.3, 28, 16).scale(0.85, 0.62, 1.15), shell);
+    add(g, box(0.02, 0.05, 0.6, 0.008), dark, 0, 0.17, -0.03);
+    add(g, new THREE.SphereGeometry(0.17, 20, 14).scale(1.1, 0.8, 0.8), dark, 0, -0.01, 0.36);
+    for (const s of [-1, 1]) {
+      add(g, new THREE.SphereGeometry(0.055, 12, 10), mat('#ffffff', { roughness: 0.2 }), s * 0.1, 0.06, 0.45);
+      add(g, new THREE.SphereGeometry(0.028, 10, 8), dark, s * 0.105, 0.065, 0.495);
+      pipe(g, [v(s * 0.06, 0.1, 0.42), v(s * 0.13, 0.27, 0.52), v(s * 0.22, 0.3, 0.6)], 0.012, dark);
+      for (const z of [-0.2, 0.02, 0.22]) pipe(g, [v(s * 0.2, -0.04, z), v(s * 0.38, 0.03, z * 1.2), v(s * 0.44, -0.2, z * 1.4)], 0.02, dark);
+      for (const z of [-0.16, 0.08]) add(g, new THREE.SphereGeometry(0.05, 12, 8).scale(1, 0.4, 1), dark, s * 0.14, 0.145, z);
+    }
+  },
+  garage(g) {
+    const w = buildCarWheel(1);
+    w.scale.setScalar(1.1);
+    g.add(w);
+  },
+  moto(g) {
+    const steel = mat('#cfd4dc', { metalness: 0.9, roughness: 0.25 });
+    add(g, new THREE.CylinderGeometry(0.1, 0.13, 0.36, 24), mat('#fbf7ef', { roughness: 0.2 }), 0, 0.12, 0);
+    for (let i = 0; i < 3; i++) add(g, new THREE.TorusGeometry(0.115, 0.014, 6, 24).rotateX(Math.PI / 2), mat('#e11d48'), 0, 0.06 + i * 0.07, 0);
+    add(g, new THREE.CylinderGeometry(0.055, 0.055, 0.12, 16), steel, 0, 0.36, 0);
+    add(g, new THREE.CylinderGeometry(0.19, 0.19, 0.12, 6), steel, 0, -0.11, 0);
+    add(g, new THREE.CylinderGeometry(0.1, 0.1, 0.2, 20), mat('#8b9099', { metalness: 0.8, roughness: 0.5 }), 0, -0.26, 0);
+    for (let i = 0; i < 4; i++) add(g, new THREE.TorusGeometry(0.102, 0.012, 5, 20).rotateX(Math.PI / 2), steel, 0, -0.19 - i * 0.045, 0);
+    pipe(g, [v(0.08, -0.35, 0), v(0.08, -0.45, 0), v(0, -0.46, 0)], 0.018, steel);
+    add(g, new THREE.SphereGeometry(0.045, 12, 10), glow('#8fd3ff', 3), 0, -0.41, 0);
+  },
+  trail(g) {
+    const wood = [mat('#c39159', { roughness: 0.8 }), mat('#b07f49', { roughness: 0.8 })];
+    for (let i = 0; i < 5; i++) add(g, box(0.2, 0.06, 1.05, 0.015), wood[i % 2], (i % 3) * 0.22 - 0.22 + (i > 2 ? 0.11 : 0), -0.05 + Math.floor(i / 3) * 0.075, 0).rotation.y = (i % 2) * 0.04;
+    for (const z of [-0.3, 0.3]) add(g, box(0.72, 0.17, 0.035, 0.012), mat('#4ade80', { roughness: 0.6 }), 0, -0.01, z);
+  },
+  calgary(g) {
+    const cap = mat('#d9b04a', { metalness: 0.95, roughness: 0.22 });
+    add(g, new THREE.CylinderGeometry(0.15, 0.15, 0.4, 28, 1, true).rotateZ(Math.PI / 2), mat('#eaf4ff', { transparent: true, opacity: 0.3, roughness: 0.05, metalness: 0.4, side: THREE.DoubleSide }));
+    for (const s of [-1, 1]) add(g, new THREE.CylinderGeometry(0.17, 0.17, 0.2, 28).rotateZ(Math.PI / 2), cap, s * 0.29);
+    pipe(g, [v(-0.22, 0, 0), v(-0.1, 0.05, 0), v(0.02, -0.04, 0), v(0.12, 0.04, 0), v(0.22, 0, 0)], 0.02, glow('#facc15', 3));
+  },
+  home(g) {
+    const steel = mat('#cfd4dc', { metalness: 0.9, roughness: 0.25 });
+    tube(g, v(0, -0.45, 0), v(0, 0.3, 0), 0.05, mat('#c08a4a', { roughness: 0.6 }), 0.04);
+    tube(g, v(0, -0.46, 0), v(0, -0.12, 0), 0.058, mat('#2dd4bf', { roughness: 0.6 }), 0.054);
+    add(g, box(0.16, 0.16, 0.2, 0.03), steel, 0, 0.33, 0.02);
+    add(g, new THREE.CylinderGeometry(0.095, 0.08, 0.14, 20).rotateX(Math.PI / 2), steel, 0, 0.33, 0.19);
+    for (const s of [-1, 1]) pipe(g, [v(s * 0.04, 0.35, -0.06), v(s * 0.05, 0.36, -0.2), v(s * 0.06, 0.29, -0.31)], 0.028, steel);
+  },
+  contact(g) {
+    add(g, box(0.76, 0.5, 0.05, 0.015), mat('#fff8ea', { roughness: 0.7 }));
+    for (const s of [-1, 1]) {
+      const flap = new THREE.Shape([new THREE.Vector2(-0.37, 0.24), new THREE.Vector2(0, -0.05), new THREE.Vector2(0.37, 0.24)]);
+      add(g, new THREE.ExtrudeGeometry(flap, { depth: 0.008, bevelEnabled: false }), mat('#fbd3e3', { roughness: 0.7 }), 0, 0, s > 0 ? 0.026 : -0.034);
+      add(g, new THREE.CylinderGeometry(0.07, 0.07, 0.02, 24).rotateX(Math.PI / 2), mat('#d11f45', { roughness: 0.3 }), 0, -0.03, s * 0.042);
+    }
+  },
+};
+
+export function buildPart(kind: StationKind) {
+  const g = new THREE.Group();
+  parts[kind](g);
+  compact(g);
+  return g;
+}
+
+export interface RampShape {
+  length: number;
+  width: number;
+  height: number;
+}
+/** Height of a jump `u` of the way up it (0–1): shared by the model and the physics. */
+export const rampProfile = (u: number, height: number) => height * Math.pow(u, 1.45);
+
+/** Wooden kicker rising along +Z from the origin. `boards` can be shown separately from the frame. */
+export function buildRamp({ length, width, height }: RampShape) {
+  const group = new THREE.Group();
+  const frame = live(new THREE.Group());
+  const boards = live(new THREE.Group());
+  group.add(frame, boards);
+  const post = mat('#8d5d3c', { roughness: 0.85 });
+  const wood = [mat('#c39159', { roughness: 0.8 }), mat('#b07f49', { roughness: 0.8 }), mat('#cb9c66', { roughness: 0.8 })];
+  for (const sx of [-1, 1]) {
+    const x = sx * (width / 2 - 0.1);
+    for (const u of [0.45, 0.72, 0.97]) tube(frame, v(x, 0, u * length), v(x, rampProfile(u, height) - 0.05, u * length), 0.05, post);
+    tube(frame, v(x, 0.04, 0.45 * length), v(x, rampProfile(0.97, height) - 0.12, 0.97 * length), 0.035, post);
+  }
+  tube(frame, v(-width / 2 + 0.1, 0.08, 0.97 * length), v(width / 2 - 0.1, height - 0.15, 0.97 * length), 0.035, post);
+  const n = Math.round(length / 0.24);
+  for (let i = 0; i < n; i++) {
+    const [a, b] = [i / n, (i + 1) / n];
+    const [ya, yb] = [rampProfile(a, height), rampProfile(b, height)];
+    const run = length / n;
+    const board = add(boards, box(width + ((i * 7) % 3) * 0.05, 0.06, Math.hypot(run, yb - ya) - 0.012, 0.015), wood[(i * 5) % 3], 0, (ya + yb) / 2 - 0.01, (i + 0.5) * run);
+    board.rotation.x = -Math.atan2(yb - ya, run);
+  }
+  // Bright lip, so it reads as a jump from across the meadow
+  add(boards, box(width + 0.06, 0.07, 0.08, 0.02), mat('#fb923c', { roughness: 0.5 }), 0, height, length);
+  compact(group);
+  return { group, boards };
 }

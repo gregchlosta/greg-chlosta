@@ -5,12 +5,14 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
+import { Autopilot } from './autopilot';
 import { createAvatarStage } from './avatar';
 import { stations, type Station } from './content';
-import { Particles } from './effects';
+import { beamMaterial, Particles } from './effects';
 import { Input } from './input';
 import { buildMotorbike, buildStationProp, softMaterial, type Prop } from './models';
 import { nature } from './nature';
+import { createQuest } from './quest';
 import { Rider, type DriveInput } from './rider';
 import type { UI } from './ui';
 import { clamp, createWorld, FOG_COLOR, PLAY_RADIUS, RING_RADIUS, type Collider } from './world';
@@ -30,39 +32,8 @@ interface StationRT {
 }
 
 const BEAM_OPACITY = 0.5;
+const WARM = new THREE.Color('#ffc27a');
 const INTRO_ANGLE = innerWidth < innerHeight ? 1.9 : 2.25;
-const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
-
-function beamMaterial(color: THREE.Color) {
-  return new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    uniforms: { color: { value: color }, opacity: { value: BEAM_OPACITY }, time: { value: 0 } },
-    vertexShader: /* glsl */ `
-      varying float vY; varying vec3 vN; varying vec3 vV;
-      void main() {
-        vY = uv.y;
-        vN = normalMatrix * normal;
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        vV = -mv.xyz;
-        gl_Position = projectionMatrix * mv;
-      }`,
-    fragmentShader: /* glsl */ `
-      uniform vec3 color; uniform float opacity; uniform float time;
-      varying float vY; varying vec3 vN; varying vec3 vV;
-      void main() {
-        float fade = pow(clamp(1.0 - vY, 0.0, 1.0), 2.6);
-        float shimmer = 0.8 + 0.2 * sin(time * 2.4 - vY * 9.0);
-        // Brightest along the silhouette, nearly clear in the middle: a ring of light, not a tinted
-        // window in front of whatever the stop is showing.
-        float rim = 1.0 - abs(dot(normalize(vN), normalize(vV)));
-        gl_FragColor = vec4(color, fade * opacity * shimmer * (0.1 + 0.9 * rim * rim));
-        #include <colorspace_fragment>
-      }`,
-  });
-}
 
 export function startValley(ui: UI) {
   const app = document.getElementById('app')!;
@@ -124,7 +95,8 @@ export function startValley(ui: UI) {
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
-  scene.add(new THREE.HemisphereLight('#cdb9e6', '#5a5a30', 0.7));
+  const skyLight = new THREE.HemisphereLight('#cdb9e6', '#5a5a30', 0.7);
+  scene.add(skyLight);
   const sun = new THREE.DirectionalLight('#ffc78c', 3.6);
   sun.position.set(-40, 24, 10);
   sun.castShadow = true;
@@ -158,7 +130,7 @@ export function startValley(ui: UI) {
     const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.copy(pad).setY(0.15);
-    const beam = beamMaterial(color);
+    const beam = beamMaterial(color, BEAM_OPACITY);
     const beamMesh = new THREE.Mesh(beamGeo, beam);
     beamMesh.position.copy(pad).setY(2.9);
     scene.add(padMesh, ring, beamMesh);
@@ -207,8 +179,6 @@ export function startValley(ui: UI) {
     return { data, pad, prop, ringMat, beam, beamMesh, marker, label, lastOpacity: '', hit, discovered: false };
   });
   const hitMeshes = rts.map((r) => r.hit);
-  const coarse = matchMedia('(pointer: coarse)').matches;
-  world.plant([...planted, ...colliders], coarse ? 9000 : 26000);
 
   // --- Player --------------------------------------------------------------------
   const bike = buildMotorbike({ body: '#f97316', accent: '#1e293b', rider: true });
@@ -222,6 +192,50 @@ export function startValley(ui: UI) {
   const particles = new Particles(scene);
   const dust = new Particles(scene, { count: 120, material: softMaterial('#ffffff', 0.42), swell: true });
 
+  const quest = createQuest(scene, bike.lean, rts.map((r) => r.prop.group), particles, {
+    picked(i) {
+      // Parts picked up along the way do not interrupt the trip.
+      if (autopilot?.part === i) autopilot = null;
+      syncJobs();
+      ui.toast(`<span>Got the <strong>${stations[i].job.part}</strong>.</span> <button class="toast-btn" data-action="travel" data-index="${i}">Take it to ${stations[i].label}</button>`, 4500);
+    },
+    fixed(i, count) {
+      syncJobs();
+      if (count === rts.length) {
+        ui.confetti();
+        ui.toast(`<span><strong>All fixed!</strong> You are the guy.</span> <button class="toast-btn" data-action="contact">Get in touch</button>`, 9000);
+      } else if (stations[i].id === 'trail') ui.toast('<span><strong>New jump open</strong> in the meadow. Hit it flat out.</span>', 5000);
+    },
+  });
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  world.plant([...planted, ...quest.clearings, ...colliders], coarse ? 9000 : 26000);
+
+  function syncJobs() {
+    ui.setJobs(rts.map((_, i) => quest.state(i)));
+  }
+
+  /** Dusk turns to night as repairs add up, so the valley ends up lit by what has been fixed. */
+  let night = 0;
+  const sunDay = sun.color.clone();
+  const sunNight = new THREE.Color('#8ea6ff');
+  const cityStop = stations.findIndex((s) => s.id === 'calgary');
+  function updateMood(dt: number) {
+    const goal = quest.fixedCount() / rts.length;
+    if (Math.abs(goal - night) > 1e-4) {
+      night += clamp(goal - night, -dt * 0.06, dt * 0.06);
+      world.setNight(night);
+      sun.color.lerpColors(sunDay, sunNight, night);
+      sun.intensity = 3.6 - 2.5 * night;
+      skyLight.intensity = 0.7 - 0.25 * night;
+      scene.environmentIntensity = 0.75 - 0.5 * night;
+    }
+    rts.forEach((st, i) => {
+      const k = quest.condition(i);
+      if (k > 0) nature.pools.value[i].set(st.data.color).lerp(WARM, 0.55).multiplyScalar(k * (0.12 + 1.5 * night));
+    });
+    world.setCity(quest.condition(cityStop));
+  }
+
   const targetRing = new THREE.Mesh(
     new THREE.RingGeometry(0.45, 0.65, 32),
     new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.8, toneMapped: false, depthWrite: false }),
@@ -232,7 +246,9 @@ export function startValley(ui: UI) {
 
   // --- Game state ----------------------------------------------------------------
   let state: 'intro' | 'play' = 'intro';
-  let autopilot: { target: THREE.Vector3; station: number | null; time: number; avoidTime: number; avoidDir: number } | null = null;
+  let autopilot: { pilot: Autopilot; station: number | null; part?: number } | null = null;
+  /** Things to steer around; the jumps count, since only their front is rideable. */
+  const obstacles = [...colliders, ...quest.clearings];
   let openIndex: number | null = null;
   let openManual = false;
   let nearIndex: number | null = null;
@@ -250,6 +266,7 @@ export function startValley(ui: UI) {
       autopilot = null;
       targetRing.visible = false;
       if (openIndex !== i) openStation(i, false);
+      else quest.arrive(i);
       return;
     }
     if (openIndex !== null) {
@@ -258,16 +275,26 @@ export function startValley(ui: UI) {
       syncLabels();
     }
     suppressIndex = nearIndex;
-    autopilot = { target: rts[i].pad.clone(), station: i, time: 0, avoidTime: 0, avoidDir: 1 };
+    autopilot = { pilot: new Autopilot(rts[i].pad.x, rts[i].pad.z, obstacles), station: i };
     targetRing.visible = false;
   }
 
   function driveTo(p: THREE.Vector3) {
     const r = Math.hypot(p.x, p.z);
     if (r > PLAY_RADIUS - 1) p.multiplyScalar((PLAY_RADIUS - 1) / r);
-    autopilot = { target: p.setY(0), station: null, time: 0, avoidTime: 0, avoidDir: 1 };
+    autopilot = { pilot: new Autopilot(p.x, p.z, obstacles), station: null };
     targetRing.position.copy(p).setY(0.06);
     targetRing.visible = true;
+  }
+
+  /** Rides to a missing part, hopping for the ones that hang in the air. */
+  function fetchPart(i: number) {
+    if (quest.state(i) !== 'broken') return;
+    if (openIndex !== null) closeCard();
+    suppressIndex = nearIndex;
+    const { at } = quest.locate(i);
+    autopilot = { pilot: new Autopilot(at.x, at.z, obstacles), station: null, part: i };
+    targetRing.visible = false;
   }
 
   function nextStop(from: number) {
@@ -289,11 +316,13 @@ export function startValley(ui: UI) {
       ui.setProgress(rts.map((r) => r.discovered));
       if (rts.every((r) => r.discovered)) {
         setTimeout(() => {
-          ui.confetti();
-          ui.toast(`<strong>You've seen it all!</strong> Thanks for riding. <button class="toast-btn" data-action="contact">Get in touch</button>`, 8000);
+          if (quest.fixedCount() === rts.length) return;
+          ui.toast(`<span><strong>You've seen it all!</strong> Thanks for riding.</span> <button class="toast-btn" data-action="contact">Get in touch</button>`, 8000);
         }, 700);
       }
     }
+    if (!manual) quest.arrive(i);
+    syncJobs();
     const n = nextStop(i);
     syncLabels();
     ui.openCard(st.data, i, {
@@ -314,8 +343,10 @@ export function startValley(ui: UI) {
       state = 'play';
       ui.hideIntro();
       avatar.exit();
+      setTimeout(() => ui.toast('<span><strong>Everything here is broken.</strong> Find the glowing parts and bring them back.</span>', 6500), 1400);
     },
     travel,
+    fetch: fetchPart,
     closeCard,
     openContact: () => openStation(contactIndex, true),
     hop: () => input.queueJump(),
@@ -352,27 +383,22 @@ export function startValley(ui: UI) {
     }
     if (!autopilot) return { throttle: 0, steer: 0, jump };
 
-    autopilot.time += dt;
-    const dx = autopilot.target.x - rider.pos.x;
-    const dz = autopilot.target.z - rider.pos.z;
-    const dist = Math.hypot(dx, dz);
-    if (dist < 0.7 || autopilot.time > 15) {
+    const { pilot } = autopilot;
+    const part = autopilot.part === undefined ? null : quest.locate(autopilot.part);
+    if (part) {
+      pilot.x = part.at.x;
+      pilot.z = part.at.z;
+    }
+    const dist = pilot.distance(rider);
+    // Hop a little early so the bike is in the air when it gets there.
+    if (part?.air && dist < 2.4 && rider.grounded) return { throttle: dist > 0.7 ? 0.4 : 0, steer: 0, jump: true };
+    if ((dist < 0.7 && !part) || pilot.time > 25) {
       autopilot = null;
       targetRing.visible = false;
       rider.speed *= 0.4;
       return { throttle: 0, steer: 0, jump };
     }
-    const diff = wrapAngle(Math.atan2(dx, dz) - rider.heading);
-    if (rider.bumped && autopilot.avoidTime <= 0) {
-      autopilot.avoidTime = 0.45;
-      autopilot.avoidDir = diff >= 0 ? -1 : 1;
-    }
-    if (autopilot.avoidTime > 0) {
-      autopilot.avoidTime -= dt;
-      return { throttle: 0.75, steer: autopilot.avoidDir, jump };
-    }
-    const targetSpeed = Math.min(rider.maxSpeed, dist * 2.2 + 1) * (Math.abs(diff) > 1.2 ? 0.35 : 1);
-    return { throttle: rider.speed < targetSpeed ? 1 : -0.6, steer: clamp(-diff * 2.5, -1, 1), jump };
+    return { ...pilot.steer(rider, dt), jump };
   }
 
   function poseBike(dt: number, throttle: number) {
@@ -394,7 +420,8 @@ export function startValley(ui: UI) {
     } else if (throttle < 0 && rider.speed > 0.5) {
       pitchTarget = 0.095 * -throttle * Math.min(1, sp * 1.4);
     }
-    const k = Math.min(1, dt * 7);
+    pitchTarget -= Math.atan(rider.slope);
+    const k = Math.min(1, dt * (rider.slope ? 16 : 7));
     bike.lean.rotation.z += (leanTarget - bike.lean.rotation.z) * k;
     bike.lean.rotation.x += (pitchTarget - bike.lean.rotation.x) * k;
     bike.lean.scale.y = 1 - rider.landing * 0.08;
@@ -431,6 +458,7 @@ export function startValley(ui: UI) {
   /** How far the picture is slid aside to keep the stop clear of its card, in fractions of the screen. */
   const frame = { x: 0, y: 0 };
   let showcase = 0;
+  const cardEl = document.querySelector<HTMLElement>('.card')!;
   function updateFrame(dt: number, active: boolean) {
     const w = innerWidth;
     const h = innerHeight;
@@ -438,7 +466,7 @@ export function startValley(ui: UI) {
     const sheet = w <= 640;
     const k = 1 - Math.exp(-3 * dt);
     frame.x += ((active && !sheet ? Math.min(0.17, 210 / w) : 0) - frame.x) * k;
-    frame.y += ((active && sheet ? 0.2 : 0) - frame.y) * k;
+    frame.y += ((active && sheet ? Math.min(0.3, (cardEl.offsetHeight / h) * 0.48) : 0) - frame.y) * k;
     if (Math.abs(frame.x) + Math.abs(frame.y) < 5e-4) {
       if (camera.view?.enabled) camera.clearViewOffset();
     } else camera.setViewOffset(w, h, frame.x * w, frame.y * h, w, h);
@@ -497,7 +525,7 @@ export function startValley(ui: UI) {
   const landingPos = new THREE.Vector3();
   function step(dt: number, t: number) {
     const drive = state === 'play' && !ui.classicOpen ? readDrive(dt) : { throttle: 0, steer: 0, jump: false };
-    rider.update(dt, drive, colliders, PLAY_RADIUS);
+    rider.update(dt, drive, colliders, PLAY_RADIUS, quest.groundAt);
     poseBike(dt, drive.throttle);
 
     if (state === 'play') {
@@ -522,10 +550,12 @@ export function startValley(ui: UI) {
     }
 
     if (targetRing.visible) targetRing.scale.setScalar(1 + Math.sin(t * 6) * 0.12);
-    for (const st of rts) {
-      st.prop.update?.(t);
-      // The marker shrinks away while its stop is on show.
-      const size = st === rts[openIndex ?? -1] ? 0 : 1;
+    quest.update(dt, t, rider, state === 'play', camera.position);
+    updateMood(dt);
+    for (const [i, st] of rts.entries()) {
+      st.prop.update?.(t, quest.condition(i));
+      // The marker shrinks away while its stop is on show, or when it would fill the screen.
+      const size = st === rts[openIndex ?? -1] || camera.position.distanceTo(st.marker.position) < 5 ? 0 : 1;
       st.marker.scale.setScalar(Math.max(1e-3, st.marker.scale.x + (size - st.marker.scale.x) * Math.min(1, dt * 6)));
       st.marker.rotation.y = t * 1.6;
       st.marker.position.y = 3.1 + Math.sin(t * 2 + st.pad.x) * 0.15;
@@ -548,7 +578,7 @@ export function startValley(ui: UI) {
     world.update(t);
     particles.update(dt);
     dust.update(dt);
-    nature.rider.value.set(rider.pos.x, rider.pos.z, clamp(1 - rider.y * 2, 0, 1));
+    nature.rider.value.set(rider.pos.x, rider.pos.z, rider.grounded ? 1 : clamp(1 - rider.y * 2, 0, 1));
     updateCamera(dt, t);
     avatar.update(dt, t);
   }

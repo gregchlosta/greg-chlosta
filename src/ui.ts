@@ -1,3 +1,4 @@
+import type { JobState } from './quest';
 import { contactLinks, profile, stations, type IconName, type Link, type Station } from './content';
 
 const ICONS: Record<IconName | 'arrow' | 'close', string> = {
@@ -28,6 +29,8 @@ export interface CardInfo {
 export interface UIHandlers {
   start(): void;
   travel(index: number): void;
+  /** Ride to the missing part for this stop. */
+  fetch(index: number): void;
   closeCard(): void;
   openContact(): void;
   hop(): void;
@@ -37,7 +40,7 @@ export interface UIHandlers {
 const touch = matchMedia('(pointer: coarse)').matches;
 
 export class UI {
-  handlers: UIHandlers = { start() {}, travel() {}, closeCard() {}, openContact() {}, hop() {}, classicChanged() {} };
+  handlers: UIHandlers = { start() {}, travel() {}, fetch() {}, closeCard() {}, openContact() {}, hop() {}, classicChanged() {} };
   classicOpen = false;
   cardOpen = false;
 
@@ -47,6 +50,9 @@ export class UI {
   private readonly hint: HTMLElement;
   private readonly progressText: HTMLElement;
   private readonly toastEl: HTMLElement;
+  private readonly cargo: HTMLElement;
+  private jobs: JobState[] = stations.map(() => 'broken');
+  private cardIndex = -1;
   private readonly dots: HTMLElement[];
   private canLeaveClassic = true;
   private toastTimer = 0;
@@ -60,6 +66,7 @@ export class UI {
     this.hint = $('.hint');
     this.progressText = $('.progress-text');
     this.toastEl = $('.toast');
+    this.cargo = $('.cargo');
     this.dots = [...root.querySelectorAll<HTMLElement>('.dot')];
 
     root.addEventListener('click', (e) => {
@@ -83,6 +90,9 @@ export class UI {
           break;
         case 'travel':
           this.handlers.travel(Number(el.dataset.index));
+          break;
+        case 'fetch':
+          this.handlers.fetch(Number(el.dataset.index));
           break;
         case 'hop':
           this.handlers.hop();
@@ -154,8 +164,10 @@ export class UI {
             )
             .join('')}
         </div>
-        <span class="progress-text">0/${stations.length} found</span>
+        <span class="progress-text">0/${stations.length} fixed</span>
       </div>
+
+      <div class="hud cargo" role="group" aria-label="Parts on the bike"></div>
 
       <p class="hud hint">${keys}</p>
       ${touch ? `<button type="button" class="hud hop" data-action="hop" aria-label="Hop">Hop</button>` : ''}
@@ -238,12 +250,15 @@ export class UI {
       <p class="tag"><span class="tag-dot"></span>// ${s.tag} <span class="tag-count">[${index + 1}/${stations.length}]</span></p>
       <h2 id="card-title">${s.title}</h2>
       <p class="blurb">${s.text}</p>
+      <div class="job"></div>
       ${s.links ? `<div class="links">${s.links.map(linkHtml).join('')}</div>` : ''}
       ${
         info.next
           ? `<button type="button" class="next" data-action="travel" data-index="${info.next.index}">next: ${info.next.label} ${ICONS.arrow}</button>`
           : ''
       }`;
+    this.cardIndex = index;
+    this.renderJob();
     this.card.setAttribute('aria-hidden', 'false');
     this.card.classList.remove('show');
     void this.card.offsetWidth; // restart the entrance animation
@@ -259,9 +274,39 @@ export class UI {
   }
 
   setProgress(discovered: boolean[]) {
-    const n = discovered.filter(Boolean).length;
     discovered.forEach((d, i) => this.dots[i].classList.toggle('done', d));
-    this.progressText.textContent = n === stations.length ? '100% complete' : `${n}/${stations.length} found`;
+  }
+
+  setJobs(jobs: JobState[]) {
+    this.jobs = jobs;
+    const n = jobs.filter((j) => j === 'fixed').length;
+    this.progressText.textContent = n === jobs.length ? 'all fixed!' : `${n}/${jobs.length} fixed`;
+    jobs.forEach((j, i) => this.dots[i].classList.toggle('fixed', j === 'fixed'));
+    this.cargo.innerHTML = stations
+      .map((s, i) =>
+        jobs[i] === 'carrying'
+          ? `<button type="button" data-action="travel" data-index="${i}" style="--c:${s.color}" aria-label="Take the ${s.job.part} to ${s.label}">${s.job.part} ${ICONS.arrow}</button>`
+          : '',
+      )
+      .join('');
+    this.renderJob();
+  }
+
+  /** The repair status line inside the open card. */
+  private renderJob() {
+    const el = this.card.querySelector<HTMLElement>('.job');
+    if (!el) return;
+    const { job } = stations[this.cardIndex];
+    const state = this.jobs[this.cardIndex];
+    el.className = `job ${state}`;
+    el.innerHTML =
+      state === 'fixed'
+        ? `<span class="job-tag">fixed</span> ${job.fixed}`
+        : state === 'fixing'
+          ? `<span class="job-tag">fixing</span> Fitting the ${job.part}...`
+          : `<span class="job-tag">broken</span> ${job.broken}${
+              state === 'broken' ? ` <button type="button" data-action="fetch" data-index="${this.cardIndex}">find the ${job.part}</button>` : ''
+            }`;
   }
 
   hideHint() {

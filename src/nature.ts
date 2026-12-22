@@ -14,6 +14,10 @@ export const nature = {
   /** Direction towards the setting sun; lets grass tips glow when you look into it. */
   sunDir: { value: new THREE.Vector3(-1, 0.13, 0.15).normalize() },
   shade: { value: null as THREE.Texture | null },
+  /** 1 at sunset, 0 once night has fallen. */
+  sunset: { value: 1 },
+  /** Light each repaired stop throws on the grass around it, black while it is broken. */
+  pools: { value: Array.from({ length: 8 }, () => new THREE.Color(0, 0, 0)) },
 };
 
 export const NOISE_GLSL = /* glsl */ `
@@ -45,6 +49,7 @@ const groundGlsl = (ringRadius: number, spokes: number) => /* glsl */ `
   ${NOISE_GLSL}
   uniform vec3 gNear; uniform vec3 gFar; uniform vec3 gDry; uniform vec3 gDirt; uniform vec3 gDirtDark;
   uniform sampler2D gShade;
+  uniform vec3 gPools[${spokes}];
   float gSmin(float a, float b, float k) {
     float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
     return mix(b, a, h) - k * h * (1.0 - h);
@@ -60,6 +65,16 @@ const groundGlsl = (ringRadius: number, spokes: number) => /* glsl */ `
   }
   float trailEdge(vec2 p) {
     return trailBase(p) + (nNoise(p * 0.8) - 0.5) * 0.55 + (nNoise(p * 3.7) - 0.5) * 0.2;
+  }
+  // Warm pools around the stops that have been fixed.
+  vec3 poolLight(vec2 p) {
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < ${spokes}; i++) {
+      float a = float(i) * 6.2831853 / ${spokes.toFixed(1)};
+      vec2 d = p - vec2(sin(a), cos(a)) * ${(ringRadius + 2.8).toFixed(1)};
+      sum += gPools[i] * exp(-dot(d, d) * 0.055);
+    }
+    return sum;
   }
   float groundShade(vec2 p) {
     return texture2D(gShade, p / ${(SHADE_EXTENT * 2).toFixed(1)} + 0.5).r;
@@ -77,6 +92,7 @@ const groundUniforms = {
   gDirt: { value: new THREE.Color('#c3a683') },
   gDirtDark: { value: new THREE.Color('#8b6b4d') },
   gShade: nature.shade,
+  gPools: nature.pools,
 };
 
 export function groundMaterial(ringRadius: number, spokes: number) {
@@ -106,7 +122,8 @@ export function groundMaterial(ringRadius: number, spokes: number) {
         soil *= 1.0 + near * ((grain - 0.5) * 0.16 + pebble * 0.2);
         soil = mix(soil, gDirtDark * 0.85, (1.0 - smoothstep(0.0, 0.4, -edge)) * 0.55);
         diffuseColor.rgb = mix(soil, grass, smoothstep(-aa, aa, edge)) * groundShade(gp);`,
-      );
+      )
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * poolLight(vGround.xz);');
   };
   return m;
 }
@@ -206,10 +223,11 @@ export function createGrass({ rand, count, ringRadius, spokes, heightAt, blocked
     Object.assign(s.uniforms, groundUniforms);
     swayUniforms(s);
     s.uniforms.nSun = nature.sunDir;
+    s.uniforms.nSunset = nature.sunset;
     s.vertexShader = s.vertexShader
       .replace(
         '#include <common>',
-        `#include <common>\nvarying vec3 vTint; varying float vTip; varying vec3 vBlade;\n${groundGlsl(ringRadius, spokes)}\n${SWAY_GLSL}`,
+        `#include <common>\nvarying vec3 vTint; varying vec3 vPool; varying float vTip; varying vec3 vBlade;\n${groundGlsl(ringRadius, spokes)}\n${SWAY_GLSL}`,
       )
       .replace(
         '#include <begin_vertex>',
@@ -226,19 +244,21 @@ export function createGrass({ rand, count, ringRadius, spokes, heightAt, blocked
         transformed += toInstance(vec3(push.x, -squash * 0.24, push.y)) * t * t;
         vTip = t;
         vBlade = root;
+        vPool = poolLight(root.xz);
         float tone = nHash(root.xz * 7.3);
         vTint = meadow(root.xz) * groundShade(root.xz) * (0.86 + 0.34 * tone);
         vTint = mix(vTint, gDry * 1.1, step(0.86, tone) * 0.45);`,
       );
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vTint; varying float vTip; varying vec3 vBlade; uniform vec3 nSun;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vTint; varying vec3 vPool; varying float vTip; varying vec3 vBlade; uniform vec3 nSun; uniform float nSunset;')
       .replace(
         '#include <color_fragment>',
         /* glsl */ `
         diffuseColor.rgb = vTint * mix(0.62, 1.4, vTip);
         float into = pow(max(dot(normalize(vBlade - cameraPosition), nSun), 0.0), 4.0);
-        diffuseColor.rgb += vec3(0.5, 0.34, 0.06) * into * vTip * vTip * 0.8;`,
+        diffuseColor.rgb += vec3(0.5, 0.34, 0.06) * into * vTip * vTip * 0.8 * nSunset;`,
       )
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vPool;')
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
   };
 

@@ -515,11 +515,15 @@ kbd {
 }
 
 .dot.done {
+  background: color-mix(in srgb, var(--c) 45%, transparent);
+}
+
+.dot.fixed {
   background: var(--c);
   box-shadow: 0 0 10px var(--c);
 }
 
-.dot.done.active {
+.dot.fixed.active {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 35%, transparent), 0 0 12px var(--c);
 }
 
@@ -587,7 +591,83 @@ kbd {
   font: 700 14px/1 var(--display);
 }
 
+/* ---------- Parts on board ---------- */
+.cargo {
+  position: absolute;
+  left: var(--gutter);
+  bottom: max(18px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.cargo button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--c) 55%, transparent);
+  background: color-mix(in srgb, var(--c) 14%, var(--panel-solid));
+  font: 600 13px/1 var(--display);
+  animation: rise 0.3s ease both;
+}
+
+.cargo svg {
+  width: 14px;
+  height: 14px;
+  color: var(--c);
+}
+
+.playing .cargo button {
+  pointer-events: auto;
+}
+
 /* ---------- Fact card ---------- */
+.job {
+  margin-top: 16px;
+  padding: 11px 13px;
+  border-radius: 6px;
+  border: 1px dashed rgba(255, 255, 255, 0.22);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.job.fixed {
+  border: 1px solid color-mix(in srgb, var(--green) 45%, transparent);
+  background: color-mix(in srgb, var(--green) 9%, transparent);
+  color: var(--ink);
+}
+
+.job-tag {
+  margin-right: 4px;
+  font: 700 12px/1 var(--display);
+  color: #fca5a5;
+}
+
+.job.fixing .job-tag {
+  color: #fde68a;
+}
+
+.job.fixed .job-tag {
+  color: var(--green);
+}
+
+.job button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 600 13px/1.5 var(--display);
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--c);
+  text-underline-offset: 4px;
+  text-decoration-thickness: 2px;
+}
+
 .card {
   position: absolute;
   top: 50%;
@@ -745,8 +825,10 @@ kbd {
   top: calc(max(16px, env(safe-area-inset-top)) + 70px);
   left: 50%;
   translate: -50% -12px;
+  width: max-content;
   max-width: calc(100vw - 32px);
   padding: 12px 14px 12px 18px;
+  line-height: 1.45;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1070,6 +1152,15 @@ kbd {
   }
 
   .card-open .progress,
+  .cargo {
+    bottom: calc(max(18px, env(safe-area-inset-bottom)) + 96px);
+  }
+
+  .card-open .cargo {
+    opacity: 0;
+    visibility: hidden;
+  }
+
   /* Keep the hint clear of the hop button. */
   .hint:has(+ .hop) {
     right: 80px;

@@ -98,3 +98,35 @@ export class Particles {
     this.mesh.instanceMatrix.needsUpdate = true;
   }
 }
+
+/** Column of light: bright at the base and along the silhouette. */
+export function beamMaterial(color: THREE.Color, opacity: number) {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: { color: { value: color }, opacity: { value: opacity }, time: { value: 0 } },
+    vertexShader: /* glsl */ `
+      varying float vY; varying vec3 vN; varying vec3 vV;
+      void main() {
+        vY = uv.y;
+        vN = normalMatrix * normal;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vV = -mv.xyz;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 color; uniform float opacity; uniform float time;
+      varying float vY; varying vec3 vN; varying vec3 vV;
+      void main() {
+        float fade = pow(clamp(1.0 - vY, 0.0, 1.0), 2.6);
+        float shimmer = 0.8 + 0.2 * sin(time * 2.4 - vY * 9.0);
+        // Brightest along the silhouette, nearly clear in the middle: a ring of light, not a tinted
+        // window in front of whatever the stop is showing.
+        float rim = 1.0 - abs(dot(normalize(vN), normalize(vV)));
+        gl_FragColor = vec4(color, fade * opacity * shimmer * (0.1 + 0.9 * rim * rim));
+        #include <colorspace_fragment>
+      }`,
+  });
+}
