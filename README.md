@@ -31,6 +31,7 @@ All text, links and station colours live in [`src/content.ts`](src/content.ts).
 | `src/rider.ts` | Arcade bike physics, including jumps |
 | `src/autopilot.ts` | Finds the way when you tap a place instead of steering |
 | `src/effects.ts` | Instanced particle system (dust, discovery bursts) |
+| `src/sound.ts` | Synthesized sound: engine, repairs, crickets (off until switched on) |
 | `src/input.ts` | Keyboard input handler |
 | `src/ui.ts` / `src/style.css` | Intro, HUD, fact cards, classic view |
 

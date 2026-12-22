@@ -57,7 +57,9 @@ const FLIGHT = 0.75;
 const REPAIR_TIME = 1.5;
 
 export interface QuestEvents {
-  picked(station: number): void;
+  picked(station: number, carried: number): void;
+  /** The part is in and the repair animation starts. */
+  repairing(station: number): void;
   fixed(station: number, count: number): void;
 }
 
@@ -130,7 +132,7 @@ export function createQuest(scene: THREE.Scene, bike: THREE.Object3D, props: THR
     rack.attach(p.model);
     p.model.rotation.set(0, 0, 0);
     particles.emit(p.home, stations[p.station].color, 26, { speed: 4, up: 5, gravity: 12, life: 0.9, size: 0.1 });
-    events.picked(p.station);
+    events.picked(p.station, cargo.length);
   }
 
   return {
@@ -174,7 +176,10 @@ export function createQuest(scene: THREE.Scene, bike: THREE.Object3D, props: THR
           const high = p.home.y > 1;
           if (playing && flat < (high ? 1.7 : 1.35) && (!high || rider.y > 0.65)) pick(p);
         } else if (p.state === 'fixing' && !deliveries.some((d) => d.part === p)) {
-          if (p.repair === 0) p.repair = 1e-3;
+          if (p.repair === 0) {
+            p.repair = 1e-3;
+            events.repairing(p.station);
+          }
           p.repair = Math.min(1, p.repair + dt / REPAIR_TIME);
           if (p.repair === 1) {
             p.state = 'fixed';

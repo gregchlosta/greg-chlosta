@@ -1,7 +1,9 @@
 import type { JobState } from './quest';
 import { contactLinks, profile, stations, type IconName, type Link, type Station } from './content';
 
-const ICONS: Record<IconName | 'arrow' | 'close', string> = {
+const ICONS: Record<IconName | 'arrow' | 'close' | 'sound', string> = {
+  sound:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5H4Z" fill="currentColor"/><g class="waves"><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18.3 6.3a8 8 0 0 1 0 11.4"/></g><path class="off" d="m16 9.5 5 5m0-5-5 5"/></svg>',
   mail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
   phone:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2Z"/></svg>',
@@ -34,13 +36,14 @@ export interface UIHandlers {
   closeCard(): void;
   openContact(): void;
   hop(): void;
+  sound(): void;
   classicChanged(open: boolean): void;
 }
 
 const touch = matchMedia('(pointer: coarse)').matches;
 
 export class UI {
-  handlers: UIHandlers = { start() {}, travel() {}, fetch() {}, closeCard() {}, openContact() {}, hop() {}, classicChanged() {} };
+  handlers: UIHandlers = { start() {}, travel() {}, fetch() {}, closeCard() {}, openContact() {}, hop() {}, sound() {}, classicChanged() {} };
   classicOpen = false;
   cardOpen = false;
 
@@ -94,6 +97,9 @@ export class UI {
         case 'fetch':
           this.handlers.fetch(Number(el.dataset.index));
           break;
+        case 'sound':
+          this.handlers.sound();
+          break;
         case 'hop':
           this.handlers.hop();
           break;
@@ -109,6 +115,10 @@ export class UI {
         if (tag === 'A' || tag === 'BUTTON') return;
         e.preventDefault();
         this.handlers.start();
+        return;
+      }
+      if (e.key.toLowerCase() === 'm' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !this.classicOpen && document.body.classList.contains('playing')) {
+        this.handlers.sound();
         return;
       }
       if (e.key !== 'Escape') return;
@@ -150,6 +160,7 @@ export class UI {
           <span class="brand-sub">${profile.headline} · ${profile.location.split(',')[0].toLowerCase()}</span>
         </div>
         <nav class="hud-actions" aria-label="Quick actions">
+          <button type="button" class="chip sound" data-action="sound" aria-pressed="false" aria-label="Sound" title="Sound (M)">${ICONS.sound}<span aria-hidden="true">off</span></button>
           <button type="button" class="chip" data-action="contact">contact</button>
           <button type="button" class="chip" data-action="classic">text mode</button>
         </nav>
@@ -271,6 +282,12 @@ export class UI {
     this.dots.forEach((d) => d.classList.remove('active'));
     this.card.classList.remove('show');
     this.card.setAttribute('aria-hidden', 'true');
+  }
+
+  setSound(on: boolean) {
+    const b = this.root.querySelector<HTMLElement>('.sound')!;
+    b.setAttribute('aria-pressed', String(on));
+    b.querySelector('span')!.textContent = on ? 'on' : 'off';
   }
 
   setProgress(discovered: boolean[]) {

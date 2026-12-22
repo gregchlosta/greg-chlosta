@@ -14,6 +14,7 @@ import { buildMotorbike, buildStationProp, softMaterial, type Prop } from './mod
 import { nature } from './nature';
 import { createQuest } from './quest';
 import { Rider, type DriveInput } from './rider';
+import { Sound } from './sound';
 import type { UI } from './ui';
 import { clamp, createWorld, FOG_COLOR, PLAY_RADIUS, RING_RADIUS, type Collider } from './world';
 
@@ -192,16 +193,20 @@ export function startValley(ui: UI) {
   const particles = new Particles(scene);
   const dust = new Particles(scene, { count: 120, material: softMaterial('#ffffff', 0.42), swell: true });
 
+  const sound = new Sound((on) => ui.setSound(on));
   const quest = createQuest(scene, bike.lean, rts.map((r) => r.prop.group), particles, {
-    picked(i) {
+    picked(i, carried) {
+      sound.play?.pick(carried);
       // Parts picked up along the way do not interrupt the trip.
       if (autopilot?.part === i) autopilot = null;
       syncJobs();
       ui.toast(`<span>Got the <strong>${stations[i].job.part}</strong>.</span> <button class="toast-btn" data-action="travel" data-index="${i}">Take it to ${stations[i].label}</button>`, 4500);
     },
+    repairing: (i) => sound.play?.repair(stations[i].id),
     fixed(i, count) {
       syncJobs();
       if (count === rts.length) {
+        sound.play?.fanfare();
         ui.confetti();
         ui.toast(`<span><strong>All fixed!</strong> You are the guy.</span> <button class="toast-btn" data-action="contact">Get in touch</button>`, 9000);
       } else if (stations[i].id === 'trail') ui.toast('<span><strong>New jump open</strong> in the meadow. Hit it flat out.</span>', 5000);
@@ -311,6 +316,7 @@ export function startValley(ui: UI) {
     openManual = manual;
     if (!st.discovered) {
       st.discovered = true;
+      sound.play?.discover();
       st.label.classList.add('done');
       particles.emit(st.pad.clone().setY(1), st.data.color, 50, { speed: 6, up: 9, gravity: 14, life: 1.3, size: 0.13 });
       ui.setProgress(rts.map((r) => r.discovered));
@@ -340,18 +346,22 @@ export function startValley(ui: UI) {
 
   ui.handlers = {
     start() {
+      if (state === 'play') return;
       state = 'play';
+      sound.restore();
       ui.hideIntro();
       avatar.exit();
       setTimeout(() => ui.toast('<span><strong>Everything here is broken.</strong> Find the glowing parts and bring them back.</span>', 6500), 1400);
     },
     travel,
     fetch: fetchPart,
+    sound: () => sound.toggle(),
     closeCard,
     openContact: () => openStation(contactIndex, true),
     hop: () => input.queueJump(),
     classicChanged(open) {
       input.enabled = !open;
+      sound.hush(open);
       last = performance.now();
     },
   };
@@ -525,7 +535,24 @@ export function startValley(ui: UI) {
   const landingPos = new THREE.Vector3();
   function step(dt: number, t: number) {
     const drive = state === 'play' && !ui.classicOpen ? readDrive(dt) : { throttle: 0, steer: 0, jump: false };
+    const wasGrounded = rider.grounded;
+    const fall = rider.vy;
+    const wasBumped = rider.bumped;
     rider.update(dt, drive, colliders, PLAY_RADIUS, quest.groundAt);
+    const play = state === 'play' ? sound.play : null;
+    if (play) {
+      if (wasGrounded && !rider.grounded) play.jump();
+      if (!wasGrounded && rider.grounded) play.land(clamp(-fall / 9, 0.35, 1));
+      if (rider.bumped && !wasBumped) play.bump();
+      play.ride({
+        speed: clamp(Math.abs(rider.speed) / rider.maxSpeed, 0, 1),
+        throttle: Math.abs(drive.throttle),
+        grounded: rider.grounded,
+        night,
+        fire: clamp(1 - Math.hypot(rider.pos.x - world.colliders[0].x, rider.pos.z - world.colliders[0].z) / 9, 0, 1),
+        parked: openIndex !== null,
+      });
+    }
     poseBike(dt, drive.throttle);
 
     if (state === 'play') {

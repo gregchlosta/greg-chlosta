@@ -472,6 +472,37 @@ kbd {
   border-color: rgba(255, 255, 255, 0.24);
 }
 
+/* Sound switch: starts off */
+.sound {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sound svg {
+  width: 17px;
+  height: 17px;
+  margin: -2px 0;
+}
+
+.sound span {
+  width: 3ch;
+}
+
+.sound .waves,
+.sound[aria-pressed='true'] .off {
+  display: none;
+}
+
+.sound[aria-pressed='true'] .waves {
+  display: inline;
+}
+
+.sound[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+  color: var(--green);
+}
+
 .progress {
   position: absolute;
   bottom: max(18px, env(safe-area-inset-bottom));
@@ -1161,6 +1192,10 @@ kbd {
     visibility: hidden;
   }
 
+  .sound span {
+    display: none;
+  }
+
   /* Keep the hint clear of the hop button. */
   .hint:has(+ .hop) {
     right: 80px;
@@ -1191,6 +1226,21 @@ kbd {
   .ed-quit-sub,
   .ed-status-r {
     display: none;
+  }
+}
+
+/* The narrowest phones: three buttons only just fit beside the name. */
+@media (max-width: 350px) {
+  .hud-actions {
+    gap: 5px;
+  }
+
+  .chip {
+    padding: 9px 7px;
+  }
+
+  .sound svg {
+    width: 15px;
   }
 }
 
