@@ -107,15 +107,11 @@ export class UI {
     });
   }
 
-  focusStart() {
-    this.root.querySelector<HTMLElement>('[data-action="start"]')?.focus();
-  }
-
   private template() {
     const year = new Date().getFullYear();
     const keys = touch
       ? 'Tap anywhere to ride there · tap a label to visit a stop'
-      : '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows to ride · <kbd>Space</kbd> to hop · or click anywhere';
+      : '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows · <kbd>Space</kbd> hop · click to go';
     return `
       <section class="intro" aria-labelledby="intro-title">
         <div class="intro-inner term">
@@ -154,7 +150,7 @@ export class UI {
           ${stations
             .map(
               (s, i) =>
-                `<button type="button" class="dot" data-action="travel" data-index="${i}" style="--c:${s.color}" title="Ride to ${s.label}" aria-label="Ride to ${s.label}"></button>`,
+                `<button type="button" class="dot" data-action="travel" data-index="${i}" data-label="${s.label}" style="--c:${s.color}" aria-label="Ride to ${s.label}"></button>`,
             )
             .join('')}
         </div>
@@ -235,6 +231,7 @@ export class UI {
   openCard(s: Station, index: number, info: CardInfo) {
     this.cardOpen = true;
     document.body.classList.add('card-open');
+    this.dots.forEach((d, i) => d.classList.toggle('active', i === index));
     this.card.style.setProperty('--c', s.color);
     this.card.innerHTML = `
       <button type="button" class="card-close" data-action="close-card" aria-label="Close">${ICONS.close}</button>
@@ -256,6 +253,7 @@ export class UI {
   closeCard() {
     this.cardOpen = false;
     document.body.classList.remove('card-open');
+    this.dots.forEach((d) => d.classList.remove('active'));
     this.card.classList.remove('show');
     this.card.setAttribute('aria-hidden', 'true');
   }

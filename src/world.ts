@@ -1,6 +1,18 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { stations } from './content';
+import {
+  createFlame,
+  createFlowers,
+  createGrass,
+  foliageMaterial,
+  groundMaterial,
+  nature,
+  NOISE_GLSL,
+  pineGeometry,
+  rockGeometry,
+  ShadeMap,
+} from './nature';
 
 export interface Collider {
   x: number;
@@ -13,7 +25,7 @@ export const RING_RADIUS = 15;
 /** How far from the centre the bike may ride (the fence sits just outside). */
 export const PLAY_RADIUS = 25;
 export const STATION_COUNT = stations.length;
-export const FOG_COLOR = '#eaa37c';
+export const FOG_COLOR = '#e3a184';
 /** Campfire sits off to one side of the plaza so it doesn't block the starting view. */
 const FIRE = { x: -2.4, z: -1.6 };
 
@@ -46,12 +58,13 @@ const std = (color: THREE.ColorRepresentation, extra: THREE.MeshStandardMaterial
 export function createWorld(scene: THREE.Scene) {
   const rand = rng(7);
   const updaters: ((t: number) => void)[] = [];
+  let setGrassDensity = (_: number) => {};
 
   // --- Sky: dusk gradient, a sun low in the west, first stars overhead ----------
   // The sun sets through a pass in the Rockies; everything that glows takes its cue from here.
-  const sunDir = new THREE.Vector3(-1, 0.13, 0.15).normalize();
+  const sunDir = nature.sunDir.value;
   const sunColor = new THREE.Color('#ffb066');
-  const time = { value: 0 };
+  const time = nature.time;
   updaters.push((t) => (time.value = t));
   const sky = new THREE.Mesh(
     new THREE.SphereGeometry(600, 32, 16),
@@ -60,9 +73,10 @@ export function createWorld(scene: THREE.Scene) {
       depthWrite: false,
       fog: false,
       uniforms: {
-        top: { value: new THREE.Color('#1d2757') },
-        mid: { value: new THREE.Color('#e7896b') },
-        bottom: { value: new THREE.Color('#f9c98f') },
+        top: { value: new THREE.Color('#1c2a63') },
+        high: { value: new THREE.Color('#7a6aa6') },
+        mid: { value: new THREE.Color('#e98f78') },
+        bottom: { value: new THREE.Color('#ffcf94') },
         sunDir: { value: sunDir },
         sunColor: { value: sunColor },
         time,
@@ -74,9 +88,10 @@ export function createWorld(scene: THREE.Scene) {
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }`,
       fragmentShader: /* glsl */ `
-        uniform vec3 top; uniform vec3 mid; uniform vec3 bottom;
+        uniform vec3 top; uniform vec3 high; uniform vec3 mid; uniform vec3 bottom;
         uniform vec3 sunDir; uniform vec3 sunColor; uniform float time;
         varying vec3 vDir;
+        ${NOISE_GLSL}
         float hash(vec3 p) {
           p = fract(p * 0.3183099 + 0.1);
           p *= 17.0;
@@ -85,8 +100,11 @@ export function createWorld(scene: THREE.Scene) {
         void main() {
           vec3 d = normalize(vDir);
           float h = d.y;
-          vec3 c = mix(bottom, mid, smoothstep(-0.02, 0.14, h));
-          c = mix(c, top, smoothstep(0.14, 0.62, h));
+          // Warm in the west, cooler and more violet the further you turn from the sun.
+          float west = dot(normalize(d.xz), normalize(sunDir.xz)) * 0.5 + 0.5;
+          vec3 c = mix(bottom, mid, smoothstep(-0.02, 0.13 + 0.05 * west, h));
+          c = mix(c, high, smoothstep(0.08, 0.34 + 0.1 * west, h) * (1.0 - 0.25 * west));
+          c = mix(c, top, smoothstep(0.24, 0.72, h));
 
           // Warm scatter around the sun, a tight corona, then the disc itself (HDR so it blooms).
           float s = max(dot(d, sunDir), 0.0);
@@ -100,76 +118,52 @@ export function createWorld(scene: THREE.Scene) {
           star *= smoothstep(0.16, 0.5, h) * (0.55 + 0.45 * sin(time * 1.7 + n * 400.0));
           c += vec3(1.0, 0.95, 0.85) * star * 1.6;
 
+          // Long streaks of evening cloud, lit from below where they face the sun.
+          if (h > 0.015) {
+            vec2 cp = d.xz / (h + 0.16);
+            vec2 cq = vec2(cp.x * 0.42 + cp.y * 0.2, cp.y * 1.25 - cp.x * 0.35) + time * 0.0035;
+            float n0 = nFbm(cq * 1.5);
+            float cover = smoothstep(0.5, 0.74, n0) * smoothstep(0.03, 0.2, h) * (1.0 - 0.55 * smoothstep(0.45, 0.9, h));
+            float lit = clamp((n0 - nFbm(cq * 1.5 + sunDir.xz * vec2(0.16, 0.3))) * 3.2 + 0.5, 0.0, 1.0);
+            vec3 cloud = mix(mix(high, mid, 0.35) * 0.82, vec3(1.25, 0.66, 0.46), lit * (0.45 + 0.55 * west));
+            cloud += sunColor * pow(s, 10.0) * 0.8;
+            c = mix(c, cloud, cover * 0.85);
+          }
+
           gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
     }),
   );
+  // Drawn after the solid geometry so the clouds are only computed where the sky is visible.
+  sky.renderOrder = 10;
   scene.add(sky);
 
-  // --- Terrain ---------------------------------------------------------------
-  let ground: THREE.BufferGeometry = new THREE.PlaneGeometry(460, 460, 115, 115);
+  // --- Terrain, with the trails painted on by its shader ------------------------
+  const ground = new THREE.PlaneGeometry(460, 460, 150, 150);
   ground.rotateX(-Math.PI / 2);
   const gp = ground.attributes.position;
-  for (let i = 0; i < gp.count; i++) {
-    const x = gp.getX(i) + (rand() - 0.5) * 1.2;
-    const z = gp.getZ(i) + (rand() - 0.5) * 1.2;
-    gp.setXYZ(i, x, heightAt(x, z), z);
-  }
-  ground = ground.toNonIndexed();
-  const pos = ground.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
-  const grassNear = new THREE.Color('#93b05c');
-  const grassFar = new THREE.Color('#58773f');
-  const dry = new THREE.Color('#c2ae68');
-  const c = new THREE.Color();
-  for (let i = 0; i < pos.count; i += 3) {
-    const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
-    const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
-    const r = Math.hypot(cx, cz);
-    c.copy(grassNear).lerp(grassFar, smooth(24, 130, r)).lerp(dry, rand() * 0.28);
-    c.multiplyScalar(0.92 + rand() * 0.14);
-    for (let k = 0; k < 3; k++) c.toArray(colors, (i + k) * 3);
-  }
-  ground.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  for (let i = 0; i < gp.count; i++) gp.setY(i, heightAt(gp.getX(i), gp.getZ(i)));
   ground.computeVertexNormals();
-  const groundMesh = new THREE.Mesh(ground, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 }));
+  const groundMesh = new THREE.Mesh(ground, groundMaterial(RING_RADIUS, STATION_COUNT));
   groundMesh.receiveShadow = true;
   scene.add(groundMesh);
-
-  // --- Trail: ring, central plaza and spokes to every station -------------------
-  const dirt = std('#c9a074', { roughness: 1, polygonOffset: true, polygonOffsetFactor: -2 });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(RING_RADIUS - 1.3, RING_RADIUS + 1.3, 120), dirt);
-  ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.02;
-  const plaza = new THREE.Mesh(new THREE.CircleGeometry(4.6, 48), dirt);
-  plaza.rotation.x = -Math.PI / 2;
-  plaza.position.y = 0.02;
-  ring.receiveShadow = plaza.receiveShadow = true;
-  scene.add(ring, plaza);
-  const spokeGeo = new THREE.PlaneGeometry(1.5, RING_RADIUS - 5).rotateX(-Math.PI / 2);
-  const spokes = new THREE.InstancedMesh(spokeGeo, dirt, STATION_COUNT);
+  const shade = new ShadeMap();
   const m = new THREE.Matrix4();
-  const mid = (RING_RADIUS + 4) / 2;
-  for (let i = 0; i < STATION_COUNT; i++) {
-    const a = (i / STATION_COUNT) * Math.PI * 2;
-    m.makeRotationY(a).setPosition(Math.sin(a) * mid, 0.015, Math.cos(a) * mid);
-    spokes.setMatrixAt(i, m);
-  }
-  spokes.receiveShadow = true;
-  spokes.computeBoundingSphere();
-  scene.add(spokes);
 
   // --- Fence marking the edge of the ride area --------------------------------
   const fenceR = PLAY_RADIUS + 1.3;
   const wood = std('#7a5636');
   const postCount = 100;
-  const posts = new THREE.InstancedMesh(new THREE.BoxGeometry(0.16, 1.15, 0.16), wood, postCount);
+  const posts = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.085, 0.1, 1.2, 7), wood, postCount);
   for (let i = 0; i < postCount; i++) {
     const a = (i / postCount) * Math.PI * 2;
-    m.makeRotationY(a).setPosition(Math.sin(a) * fenceR, 0.575, Math.cos(a) * fenceR);
+    // Hand-built: every post leans a little and none are quite the same height.
+    m.makeRotationFromEuler(new THREE.Euler((rand() - 0.5) * 0.09, a, (rand() - 0.5) * 0.09));
+    m.setPosition(Math.sin(a) * fenceR, 0.53 + rand() * 0.08, Math.cos(a) * fenceR);
     posts.setMatrixAt(i, m);
+    shade.blob(Math.sin(a) * fenceR, Math.cos(a) * fenceR, 0.45, 0.4);
   }
   posts.castShadow = true;
   scene.add(posts);
@@ -177,90 +171,61 @@ export function createWorld(scene: THREE.Scene) {
     const rail = new THREE.Mesh(new THREE.TorusGeometry(fenceR, 0.05, 4, 200), wood);
     rail.rotation.x = Math.PI / 2;
     rail.position.y = y;
+    rail.castShadow = true;
     scene.add(rail);
   }
 
-  // --- Pine forest -----------------------------------------------------------
-  const foliageParts = [
-    new THREE.ConeGeometry(1.45, 2.2, 7).translate(0, 2.0, 0),
-    new THREE.ConeGeometry(1.1, 1.9, 7).translate(0, 3.0, 0),
-    new THREE.ConeGeometry(0.72, 1.6, 7).translate(0, 3.95, 0),
-  ];
-  const foliageGeo = mergeGeometries(foliageParts);
-  foliageParts.forEach((part) => part.dispose());
-  const trunkGeo = new THREE.CylinderGeometry(0.17, 0.26, 1.4, 6).translate(0, 0.7, 0);
-  const treeCount = 300;
-  const foliage = new THREE.InstancedMesh(foliageGeo, std('#ffffff'), treeCount);
-  const trunks = new THREE.InstancedMesh(trunkGeo, std('#6b4a2f'), treeCount);
-  const pines = ['#2f5d3a', '#3a6b40', '#25503a', '#4a7a44', '#355f34'].map((h) => new THREE.Color(h));
+  // --- Forest: spruce with a few larches already turning gold --------------------
+  const treeCount = 380;
+  const variants = 3;
+  const perVariant = Math.ceil(treeCount / variants);
+  const needles = foliageMaterial();
+  const forest = Array.from({ length: variants }, () => new THREE.InstancedMesh(pineGeometry(rand), needles, perVariant));
+  const trunkGeo = new THREE.CylinderGeometry(0.13, 0.26, 1.8, 7).translate(0, 0.9, 0);
+  const trunks = new THREE.InstancedMesh(trunkGeo, std('#6b4a35'), perVariant * variants);
+  const pines = ['#3f7a48', '#4a8450', '#346a49', '#5c8f4e', '#447a40'].map((h) => new THREE.Color(h));
+  const larches = ['#d9a23c', '#c98f35', '#b7a245'].map((h) => new THREE.Color(h));
   const q = new THREE.Quaternion();
   const s = new THREE.Vector3();
   const p = new THREE.Vector3();
-  for (let i = 0; i < treeCount; i++) {
-    const r = 29.5 + Math.pow(rand(), 1.7) * 85;
+  for (let i = 0; i < perVariant * variants; i++) {
+    const r = 29.8 + Math.pow(rand(), 1.6) * 88;
     const a = rand() * Math.PI * 2;
     p.set(Math.sin(a) * r, 0, Math.cos(a) * r);
     p.y = heightAt(p.x, p.z) - 0.1;
-    const sc = 0.8 + rand() * 1.15;
-    q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, rand() * Math.PI);
-    s.set(sc, sc * (0.85 + rand() * 0.45), sc);
+    const sc = 0.75 + rand() * 1.05;
+    q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, rand() * Math.PI * 2);
+    s.set(sc, sc * (0.95 + rand() * 0.45), sc);
     m.compose(p, q, s);
-    foliage.setMatrixAt(i, m);
+    const mesh = forest[i % variants];
+    const k = Math.floor(i / variants);
+    mesh.setMatrixAt(k, m);
+    const palette = rand() < 0.1 ? larches : pines;
+    mesh.setColorAt(k, palette[Math.floor(rand() * palette.length)]);
     trunks.setMatrixAt(i, m);
-    foliage.setColorAt(i, pines[Math.floor(rand() * pines.length)]);
+    if (r < 46) shade.blob(p.x, p.z, sc * 2.1, 0.62);
   }
-  foliage.castShadow = trunks.castShadow = true;
-  scene.add(foliage, trunks);
+  for (const mesh of [...forest, trunks]) {
+    mesh.castShadow = mesh.receiveShadow = true;
+    scene.add(mesh);
+  }
 
   // Boulders scattered among the trees.
-  const rockCount = 50;
-  const rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), std('#8a8478'), rockCount);
+  const rockCount = 60;
+  const rocks = new THREE.InstancedMesh(rockGeometry(rand), std('#a39b90', { vertexColors: true }), rockCount);
   for (let i = 0; i < rockCount; i++) {
     const r = 28 + rand() * 50;
     const a = rand() * Math.PI * 2;
     p.set(Math.sin(a) * r, 0, Math.cos(a) * r);
     p.y = heightAt(p.x, p.z);
-    const sc = 0.4 + rand() * 1.2;
-    q.setFromEuler(new THREE.Euler(rand() * 3, rand() * 3, rand() * 3));
-    s.set(sc * 1.3, sc * 0.8, sc);
+    const sc = 0.35 + Math.pow(rand(), 1.6) * 1.2;
+    q.setFromEuler(new THREE.Euler((rand() - 0.5) * 0.5, rand() * 6.28, (rand() - 0.5) * 0.5));
+    s.set(sc * 1.3, sc * 0.9, sc);
     rocks.setMatrixAt(i, m.compose(p, q, s));
+    if (r < 46) shade.blob(p.x, p.z, sc * 1.9, 0.55);
   }
-  rocks.castShadow = true;
+  rocks.castShadow = rocks.receiveShadow = true;
   scene.add(rocks);
-
-  // Grass tufts and wildflowers inside the ride area, kept clear of stations.
-  const nearStation = (x: number, z: number) => {
-    for (let k = 0; k < STATION_COUNT; k++) {
-      const a = (k / STATION_COUNT) * Math.PI * 2;
-      const sx = Math.sin(a);
-      const sz = Math.cos(a);
-      if (Math.hypot(x - sx * RING_RADIUS, z - sz * RING_RADIUS) < 3.2) return true;
-      if (Math.hypot(x - sx * (RING_RADIUS + 3.8), z - sz * (RING_RADIUS + 3.8)) < 4.2) return true;
-    }
-    return false;
-  };
-  const tuftCount = 420;
-  const tufts = new THREE.InstancedMesh(new THREE.ConeGeometry(0.1, 0.42, 4).translate(0, 0.2, 0), std('#ffffff'), tuftCount);
-  const tuftColors = ['#6f9a46', '#86a94f', '#a4b85a', '#e7d36a', '#f3f0e6', '#c58bd6'].map((h) => new THREE.Color(h));
-  for (let i = 0; i < tuftCount; i++) {
-    let x = 0;
-    let z = 0;
-    for (let tries = 0; tries < 10; tries++) {
-      const r = 5 + rand() * 20;
-      const a = rand() * Math.PI * 2;
-      x = Math.sin(a) * r;
-      z = Math.cos(a) * r;
-      const onRing = Math.abs(r - RING_RADIUS) < 1.6;
-      if (!onRing && !nearStation(x, z)) break;
-    }
-    p.set(x, 0, z);
-    const sc = 0.7 + rand() * 0.9;
-    q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, rand() * 3);
-    s.set(sc, sc, sc);
-    tufts.setMatrixAt(i, m.compose(p, q, s));
-    tufts.setColorAt(i, tuftColors[rand() < 0.75 ? Math.floor(rand() * 3) : 3 + Math.floor(rand() * 3)]);
-  }
-  scene.add(tufts);
 
   // --- The Rockies to the west, foothills all around ---------------------------
   // One merged mesh with its own shader: scene fog would flatten peaks this far away into
@@ -272,7 +237,7 @@ export function createWorld(scene: THREE.Scene) {
     const x = Math.cos(a) * d;
     const z = Math.sin(a) * d;
     const base = heightAt(x, z) - 3;
-    const g = new THREE.ConeGeometry(r, h, 11, 5, true);
+    const g = new THREE.ConeGeometry(r, h, 30, 12, true);
     const mp = g.attributes.position;
     const p1 = rand() * 6.28;
     const p2 = rand() * 6.28;
@@ -287,8 +252,14 @@ export function createWorld(scene: THREE.Scene) {
       const t = mp.getY(i) / h + 0.5;
       // Periodic in the angle so the seam stays closed; gives each peak ridges and gullies.
       const th = Math.atan2(pz, px);
-      const k = 1 + Math.sin(th * 3 + p1) * 0.2 + Math.sin(th * 5 + p2) * 0.11 + Math.sin(th * 2 + t * 5 + p3) * 0.1;
-      mp.setXYZ(i, x + px * k + leanX * t * t, base + t * h, z + pz * k + leanZ * t * t);
+      // The folded sines make sharp crests with rounded gullies between them.
+      const crest = 1 - Math.abs(Math.sin(th * 2.5 + p1 + t * 1.6)) * 1.1;
+      const spur = 1 - Math.abs(Math.sin(th * 5 + p2 - t * 2.4)) * 1.1;
+      const k = 1 + Math.sin(th * 3 + p1) * 0.14 + crest * 0.22 + spur * 0.11 * (1 - t * 0.5) + Math.sin(th * 2 + t * 5 + p3) * 0.08;
+      const step = Math.sin(t * 19 + th * 2 + p3) * 0.012 * (1 - t);
+      // Ridges climb and gullies drop, which breaks the straight cone outline into shoulders.
+      const shoulder = Math.sin(t * Math.PI) * ((crest - 0.45) * 0.17 + (spur - 0.45) * 0.09) + Math.sin(th * 7 + t * 9 + p2) * 0.02 * (1 - t);
+      mp.setXYZ(i, x + px * k + leanX * t * t, base + (t + step + shoulder) * h, z + pz * k + leanZ * t * t);
       aT[i] = t;
     }
     g.deleteAttribute('normal');
@@ -342,10 +313,12 @@ export function createWorld(scene: THREE.Scene) {
         varying vec3 vW; varying vec3 vN; varying float vT; varying float vKind;
         void main() {
           vec3 n = normalize(vN + vec3(0.0, 1e-4, 0.0));
-          float lit = smoothstep(-0.2, 0.7, dot(n, normalize(vec3(-0.3, 0.55, 0.78))));
+          float lit = smoothstep(-0.05, 0.75, dot(n, normalize(vec3(-0.55, 0.35, 0.75))));
           vec3 c = mix(mix(hillShade, hillLit, lit), mix(rockShade, rockLit, lit), vKind);
-          float line = vT + sin(vW.x * 0.21 + vW.y * 0.3) * 0.05 + sin(vW.z * 0.17) * 0.04;
-          c = mix(c, mix(snowShade, snowLit, lit), vKind * smoothstep(0.5, 0.56, line));
+          // Strata in the rock, and snow that slides off the steepest faces.
+          c *= 0.94 + 0.1 * smoothstep(-0.2, 0.2, sin(vW.y * 1.15 + sin(vW.x * 0.09) * 2.0 + sin(vW.z * 0.07) * 2.0));
+          float line = vT + sin(vW.x * 0.21 + vW.y * 0.3) * 0.05 + sin(vW.z * 0.17) * 0.04 + (n.y - 0.5) * 0.35;
+          c = mix(c, mix(snowShade, snowLit, lit), vKind * smoothstep(0.52, 0.57, line));
 
           float dist = length(vW.xz - cameraPosition.xz);
           float hz = smoothstep(90.0, 340.0, dist) * 0.45 + (1.0 - smoothstep(2.0, 50.0, vW.y)) * 0.6;
@@ -486,35 +459,6 @@ export function createWorld(scene: THREE.Scene) {
     }
   });
 
-  // --- Drifting low-poly clouds ---------------------------------------------
-  const clouds = new THREE.Group();
-  const cloudMat = new THREE.MeshStandardMaterial({ color: '#ffe9dc', emissive: '#f08f78', emissiveIntensity: 0.6, flatShading: true, fog: false });
-  const cloudMatrices: THREE.Matrix4[] = [];
-  const cloudPivot = new THREE.Object3D();
-  const puffObj = new THREE.Object3D();
-  cloudPivot.add(puffObj);
-  for (let i = 0; i < 11; i++) {
-    const puffs = 3 + Math.floor(rand() * 3);
-    const a = rand() * Math.PI * 2;
-    const d = 220 + rand() * 120;
-    cloudPivot.position.set(Math.cos(a) * d, 70 + rand() * 45, Math.sin(a) * d);
-    cloudPivot.lookAt(0, cloudPivot.position.y, 0);
-    cloudPivot.updateMatrix();
-    for (let k = 0; k < puffs; k++) {
-      const r = 5 + rand() * 5;
-      puffObj.position.set(k * 7 - puffs * 3.5, rand() * 3, (rand() - 0.5) * 6);
-      puffObj.scale.set(r, r * 0.6, r);
-      puffObj.updateMatrix();
-      cloudMatrices.push(new THREE.Matrix4().multiplyMatrices(cloudPivot.matrix, puffObj.matrix));
-    }
-  }
-  const cloudMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), cloudMat, cloudMatrices.length);
-  cloudMatrices.forEach((cm, i) => cloudMesh.setMatrixAt(i, cm));
-  cloudMesh.computeBoundingSphere();
-  clouds.add(cloudMesh);
-  scene.add(clouds);
-  updaters.push((t) => (clouds.rotation.y = t * 0.004));
-
   // --- Campfire in the plaza ---------------------------------------------------
   const fire = new THREE.Group();
   const stone = std('#8d8a83');
@@ -535,26 +479,73 @@ export function createWorld(scene: THREE.Scene) {
     log.castShadow = true;
     fire.add(log);
   }
-  const flames = ['#ff6a1a', '#ffa41b', '#ffe08a'].map((col, i) => {
-    const f = new THREE.Mesh(
-      new THREE.ConeGeometry(0.42 - i * 0.11, 1.1 - i * 0.22, 6).translate(0, (1.1 - i * 0.22) / 2, 0),
-      new THREE.MeshBasicMaterial({ color: col, toneMapped: false }),
-    );
-    f.position.y = 0.15;
-    fire.add(f);
-    return f;
-  });
+  const flame = createFlame(1.5, 1.7);
+  flame.position.y = 0.14;
+  fire.add(flame);
+  // Glowing coals under the logs.
+  const coals = new THREE.Mesh(new THREE.CircleGeometry(0.5, 20).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff5a14').multiplyScalar(1.7) }));
+  coals.position.y = 0.05;
+  fire.add(coals);
+  shade.blob(FIRE.x, FIRE.z, 1.7, 0.75);
   const fireLight = new THREE.PointLight('#ff8a33', 30, 14, 2);
   fireLight.position.y = 1.3;
   fire.add(fireLight);
+
+  // Rising glowing embers above the campfire (HDR so they catch the bloom).
+  const emberCount = 26;
+  const emberPhase = new Float32Array(emberCount);
+  const emberSeed = new Float32Array(emberCount);
+  const emberPos = new Float32Array(emberCount * 3);
+  for (let i = 0; i < emberCount; i++) {
+    emberPhase[i] = rand();
+    emberSeed[i] = rand() * 100;
+  }
+  const emberGeo = new THREE.BufferGeometry();
+  emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+  emberGeo.setAttribute('phase', new THREE.BufferAttribute(emberPhase, 1));
+  emberGeo.setAttribute('seed', new THREE.BufferAttribute(emberSeed, 1));
+  const embers = new THREE.Points(
+    emberGeo,
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: { time, pointScale },
+      vertexShader: /* glsl */ `
+        attribute float phase;
+        attribute float seed;
+        uniform float time; uniform float pointScale;
+        varying float vLife;
+        void main() {
+          float u = fract(time * 0.26 + phase);
+          vLife = u;
+          float angle = seed + time * 1.4 + u * 4.5;
+          float r = 0.08 + u * 0.42;
+          vec3 p = vec3(cos(angle) * r, 0.35 + u * 3.1, sin(angle) * r);
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          float fade = sin(u * 3.14159);
+          gl_PointSize = pointScale * (0.045 + 0.04 * fade) / -mv.z;
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vLife;
+        void main() {
+          float d = length(gl_PointCoord - 0.5);
+          float core = 1.0 - smoothstep(0.0, 0.5, d);
+          float fade = sin(vLife * 3.14159);
+          vec3 col = mix(vec3(2.4, 1.35, 0.35), vec3(1.8, 0.45, 0.12), vLife);
+          gl_FragColor = vec4(col, core * core * fade);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    }),
+  );
+  embers.frustumCulled = false;
+  fire.add(embers);
+
   fire.position.set(FIRE.x, 0, FIRE.z);
   scene.add(fire);
   updaters.push((t) => {
-    flames.forEach((f, i) => {
-      const k = 1 + Math.sin(t * (9 + i * 3) + i) * 0.12 + Math.sin(t * 23 + i * 2) * 0.05;
-      f.scale.set(1, k, 1);
-      f.rotation.y = t * (0.6 + i * 0.4);
-    });
     fireLight.intensity = 26 + Math.sin(t * 13) * 4 + Math.sin(t * 31) * 2;
   });
 
@@ -563,6 +554,35 @@ export function createWorld(scene: THREE.Scene) {
     /** Keeps point sprites the same apparent size at any canvas resolution. */
     setViewportHeight(px: number) {
       pointScale.value = px;
+    },
+    /** Soft contact shadow under something that stands on the ground. */
+    contactShadow: (x: number, z: number, r: number, strength?: number) => shade.blob(x, z, r, strength),
+    /** Call once everything is placed; grass and flowers fill whatever is left. */
+    plant(obstacles: Collider[], tufts: number) {
+      const blocked = (x: number, z: number) => obstacles.some((o) => Math.hypot(x - o.x, z - o.z) < o.r);
+      const grass = createGrass({ rand, count: tufts, ringRadius: RING_RADIUS, spokes: STATION_COUNT, heightAt, blocked });
+      const onTrail = (x: number, z: number) => {
+        const r = Math.hypot(x, z);
+        const seg = (Math.PI * 2) / STATION_COUNT;
+        const a = Math.atan2(x, z);
+        const off = Math.abs(a - Math.round(a / seg) * seg) * r;
+        return Math.abs(r - RING_RADIUS) < 1.7 || r < 5.2 || (r < RING_RADIUS && off < 1.3) || r > PLAY_RADIUS;
+      };
+      scene.add(grass.mesh, ...createFlowers(rand, 420, (x, z) => onTrail(x, z) || blocked(x, z)));
+      setGrassDensity = grass.setDensity;
+    },
+    setGrassDensity: (k: number) => setGrassDensity(k),
+    /** Image-based light from our own sky, so metal and glass have something to reflect. */
+    bakeEnvironment(renderer: THREE.WebGLRenderer) {
+      const studio = new THREE.Scene();
+      const floor = new THREE.Mesh(new THREE.CircleGeometry(500, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#75773f' }));
+      floor.position.y = -8;
+      studio.add(new THREE.Mesh(sky.geometry, sky.material), floor);
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      scene.environment = pmrem.fromScene(studio, 0.02, 0.1, 1000).texture;
+      pmrem.dispose();
+      floor.geometry.dispose();
+      floor.material.dispose();
     },
     update(t: number) {
       for (const u of updaters) u(t);

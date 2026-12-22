@@ -9,7 +9,8 @@ import { createAvatarStage } from './avatar';
 import { stations, type Station } from './content';
 import { Particles } from './effects';
 import { Input } from './input';
-import { buildMotorbike, buildStationProp, type Prop } from './models';
+import { buildMotorbike, buildStationProp, softMaterial, type Prop } from './models';
+import { nature } from './nature';
 import { Rider, type DriveInput } from './rider';
 import type { UI } from './ui';
 import { clamp, createWorld, FOG_COLOR, PLAY_RADIUS, RING_RADIUS, type Collider } from './world';
@@ -28,7 +29,7 @@ interface StationRT {
   discovered: boolean;
 }
 
-const BEAM_OPACITY = 0.42;
+const BEAM_OPACITY = 0.5;
 const INTRO_ANGLE = innerWidth < innerHeight ? 1.9 : 2.25;
 const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -40,18 +41,24 @@ function beamMaterial(color: THREE.Color) {
     blending: THREE.AdditiveBlending,
     uniforms: { color: { value: color }, opacity: { value: BEAM_OPACITY }, time: { value: 0 } },
     vertexShader: /* glsl */ `
-      varying float vY;
+      varying float vY; varying vec3 vN; varying vec3 vV;
       void main() {
         vY = uv.y;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vN = normalMatrix * normal;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vV = -mv.xyz;
+        gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */ `
       uniform vec3 color; uniform float opacity; uniform float time;
-      varying float vY;
+      varying float vY; varying vec3 vN; varying vec3 vV;
       void main() {
-        float fade = pow(clamp(1.0 - vY, 0.0, 1.0), 2.2);
-        float shimmer = 0.75 + 0.25 * sin(time * 2.4 - vY * 9.0);
-        gl_FragColor = vec4(color, fade * opacity * shimmer);
+        float fade = pow(clamp(1.0 - vY, 0.0, 1.0), 2.6);
+        float shimmer = 0.8 + 0.2 * sin(time * 2.4 - vY * 9.0);
+        // Brightest along the silhouette, nearly clear in the middle: a ring of light, not a tinted
+        // window in front of whatever the stop is showing.
+        float rim = 1.0 - abs(dot(normalize(vN), normalize(vV)));
+        gl_FragColor = vec4(color, fade * opacity * shimmer * (0.1 + 0.9 * rim * rim));
         #include <colorspace_fragment>
       }`,
   });
@@ -73,10 +80,12 @@ export function startValley(ui: UI) {
   app.insertBefore(labels.domElement, document.getElementById('ui'));
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(FOG_COLOR, 55, 250);
+  scene.fog = new THREE.Fog(FOG_COLOR, 48, 260);
   const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1400);
   const world = createWorld(scene);
   const colliders: Collider[] = [...world.colliders];
+  world.bakeEnvironment(renderer);
+  scene.environmentIntensity = 0.75;
 
   // Bloom on anything brighter than white: the sun, beacons, flames, fireflies. The scene is
   // rendered in HDR and tone-mapped once at the end, so only real highlights spill over.
@@ -115,9 +124,9 @@ export function startValley(ui: UI) {
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
-  scene.add(new THREE.HemisphereLight('#ffe2c4', '#4a5a34', 1.15));
-  const sun = new THREE.DirectionalLight('#ffd3a1', 2.8);
-  sun.position.set(-38, 30, 12);
+  scene.add(new THREE.HemisphereLight('#cdb9e6', '#5a5a30', 0.7));
+  const sun = new THREE.DirectionalLight('#ffc78c', 3.6);
+  sun.position.set(-40, 24, 10);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   Object.assign(sun.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, near: 1, far: 120 });
@@ -127,13 +136,15 @@ export function startValley(ui: UI) {
 
   // --- Stations ----------------------------------------------------------------
   const contactIndex = stations.findIndex((s) => s.id === 'contact');
-  const padGeo = new THREE.CylinderGeometry(2.1, 2.25, 0.14, 40);
-  const padMat = new THREE.MeshStandardMaterial({ color: '#3a3530', roughness: 0.95, flatShading: true });
-  const ringGeo = new THREE.RingGeometry(1.65, 1.95, 48);
-  const beamGeo = new THREE.CylinderGeometry(1.85, 1.85, 7, 40, 1, true);
+  const padGeo = new THREE.CylinderGeometry(2.1, 2.2, 0.14, 72);
+  const padMat = new THREE.MeshStandardMaterial({ color: '#716f74', roughness: 0.85 });
+  const ringGeo = new THREE.RingGeometry(1.76, 1.92, 72);
+  const beamGeo = new THREE.CylinderGeometry(1.84, 1.84, 5.5, 64, 1, true);
   const markerGeo = new THREE.OctahedronGeometry(0.3);
   const hitGeo = new THREE.CylinderGeometry(3.2, 3.2, 5, 12);
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+  /** Places where nothing may grow, on top of the colliders. */
+  const planted: Collider[] = [];
   const rts: StationRT[] = stations.map((data, i) => {
     const angle = (i / stations.length) * Math.PI * 2;
     const dir = new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle));
@@ -149,7 +160,7 @@ export function startValley(ui: UI) {
     ring.position.copy(pad).setY(0.15);
     const beam = beamMaterial(color);
     const beamMesh = new THREE.Mesh(beamGeo, beam);
-    beamMesh.position.copy(pad).setY(3.5);
+    beamMesh.position.copy(pad).setY(2.9);
     scene.add(padMesh, ring, beamMesh);
 
     const prop = buildStationProp(data.id);
@@ -159,7 +170,14 @@ export function startValley(ui: UI) {
     for (const c of prop.colliders) {
       const p = new THREE.Vector3(c.x, 0, c.z).applyEuler(prop.group.rotation).add(prop.group.position);
       colliders.push({ x: p.x, z: p.z, r: c.r });
+      world.contactShadow(p.x, p.z, c.r * 1.7, 0.6);
     }
+    planted.push({ x: pad.x, z: pad.z, r: 2.3 });
+    for (const c of prop.clear ?? []) {
+      const p = new THREE.Vector3(c.x, 0, c.z).applyEuler(prop.group.rotation).add(prop.group.position);
+      planted.push({ x: p.x, z: p.z, r: c.r });
+    }
+    world.contactShadow(pad.x, pad.z, 2.9, 0.5);
 
     const marker = new THREE.Mesh(
       markerGeo,
@@ -189,17 +207,20 @@ export function startValley(ui: UI) {
     return { data, pad, prop, ringMat, beam, beamMesh, marker, label, lastOpacity: '', hit, discovered: false };
   });
   const hitMeshes = rts.map((r) => r.hit);
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  world.plant([...planted, ...colliders], coarse ? 9000 : 26000);
 
   // --- Player --------------------------------------------------------------------
   const bike = buildMotorbike({ body: '#f97316', accent: '#1e293b', rider: true });
   scene.add(bike.root);
   const headlight = new THREE.SpotLight('#ffe6b0', 10, 24, 0.5, 0.8, 0.9);
-  headlight.position.set(0, 1.25, 0.7);
+  headlight.position.set(0, 1.32, 0.78);
   headlight.target.position.set(0, 0, 9);
   bike.lean.add(headlight, headlight.target);
   const rider = new Rider(new THREE.Vector3(0, 0, 3.2), 0);
   const input = new Input();
   const particles = new Particles(scene);
+  const dust = new Particles(scene, { count: 120, material: softMaterial('#ffffff', 0.42), swell: true });
 
   const targetRing = new THREE.Mesh(
     new THREE.RingGeometry(0.45, 0.65, 32),
@@ -211,7 +232,7 @@ export function startValley(ui: UI) {
 
   // --- Game state ----------------------------------------------------------------
   let state: 'intro' | 'play' = 'intro';
-  let autopilot: { target: THREE.Vector3; station: number | null; time: number } | null = null;
+  let autopilot: { target: THREE.Vector3; station: number | null; time: number; avoidTime: number; avoidDir: number } | null = null;
   let openIndex: number | null = null;
   let openManual = false;
   let nearIndex: number | null = null;
@@ -219,20 +240,32 @@ export function startValley(ui: UI) {
   let rideTime = 0;
   let dustTimer = 0;
 
+  function syncLabels() {
+    rts.forEach((st, i) => st.label.classList.toggle('hidden', i === openIndex));
+  }
+
   function travel(i: number) {
+    // Already parked there: just show the card (again).
+    if (nearIndex === i) {
+      autopilot = null;
+      targetRing.visible = false;
+      if (openIndex !== i) openStation(i, false);
+      return;
+    }
     if (openIndex !== null) {
       ui.closeCard();
       openIndex = null;
+      syncLabels();
     }
     suppressIndex = nearIndex;
-    autopilot = { target: rts[i].pad.clone(), station: i, time: 0 };
+    autopilot = { target: rts[i].pad.clone(), station: i, time: 0, avoidTime: 0, avoidDir: 1 };
     targetRing.visible = false;
   }
 
   function driveTo(p: THREE.Vector3) {
     const r = Math.hypot(p.x, p.z);
     if (r > PLAY_RADIUS - 1) p.multiplyScalar((PLAY_RADIUS - 1) / r);
-    autopilot = { target: p.setY(0), station: null, time: 0 };
+    autopilot = { target: p.setY(0), station: null, time: 0, avoidTime: 0, avoidDir: 1 };
     targetRing.position.copy(p).setY(0.06);
     targetRing.visible = true;
   }
@@ -262,6 +295,7 @@ export function startValley(ui: UI) {
       }
     }
     const n = nextStop(i);
+    syncLabels();
     ui.openCard(st.data, i, {
       discovered: rts.filter((r) => r.discovered).length,
       next: n === null ? null : { index: n, label: rts[n].data.label },
@@ -271,6 +305,7 @@ export function startValley(ui: UI) {
   function closeCard() {
     if (openIndex !== null && openIndex === nearIndex) suppressIndex = openIndex;
     openIndex = null;
+    syncLabels();
     ui.closeCard();
   }
 
@@ -328,20 +363,43 @@ export function startValley(ui: UI) {
       return { throttle: 0, steer: 0, jump };
     }
     const diff = wrapAngle(Math.atan2(dx, dz) - rider.heading);
+    if (rider.bumped && autopilot.avoidTime <= 0) {
+      autopilot.avoidTime = 0.45;
+      autopilot.avoidDir = diff >= 0 ? -1 : 1;
+    }
+    if (autopilot.avoidTime > 0) {
+      autopilot.avoidTime -= dt;
+      return { throttle: 0.75, steer: autopilot.avoidDir, jump };
+    }
     const targetSpeed = Math.min(rider.maxSpeed, dist * 2.2 + 1) * (Math.abs(diff) > 1.2 ? 0.35 : 1);
     return { throttle: rider.speed < targetSpeed ? 1 : -0.6, steer: clamp(-diff * 2.5, -1, 1), jump };
   }
 
-  function poseBike(dt: number) {
-    bike.root.position.set(rider.pos.x, rider.y, rider.pos.z);
+  function poseBike(dt: number, throttle: number) {
+    // The stops are low platforms: roll up onto them instead of sinking the wheels in.
+    let ground = 0;
+    for (const st of rts) {
+      const d = Math.hypot(rider.pos.x - st.pad.x, rider.pos.z - st.pad.z);
+      ground = Math.max(ground, 0.14 * clamp((2.9 - d) / 0.9, 0, 1));
+    }
+    bike.root.position.set(rider.pos.x, Math.max(rider.y, ground), rider.pos.z);
     bike.root.rotation.y = rider.heading;
     const sp = clamp(Math.abs(rider.speed) / rider.maxSpeed, 0, 1);
     const leanTarget = rider.steerSmooth * (0.1 + sp) * 0.45 * (rider.speed < 0 ? -1 : 1);
-    const pitchTarget = rider.grounded ? 0 : clamp(-rider.vy * 0.03, -0.25, 0.2);
+    let pitchTarget = 0;
+    if (!rider.grounded) {
+      pitchTarget = clamp(-rider.vy * 0.03, -0.25, 0.2);
+    } else if (throttle > 0 && rider.speed >= 0) {
+      pitchTarget = -0.075 * throttle * (1 - sp * 0.6);
+    } else if (throttle < 0 && rider.speed > 0.5) {
+      pitchTarget = 0.095 * -throttle * Math.min(1, sp * 1.4);
+    }
     const k = Math.min(1, dt * 7);
     bike.lean.rotation.z += (leanTarget - bike.lean.rotation.z) * k;
     bike.lean.rotation.x += (pitchTarget - bike.lean.rotation.x) * k;
     bike.lean.scale.y = 1 - rider.landing * 0.08;
+    const braking = throttle < 0;
+    bike.taillight.emissiveIntensity += ((braking ? 4.8 : 1.6) - bike.taillight.emissiveIntensity) * Math.min(1, dt * 12);
     for (const w of bike.wheels) w.rotation.x += (rider.speed / 0.54) * dt;
   }
 
@@ -369,11 +427,40 @@ export function startValley(ui: UI) {
   const camLook = new THREE.Vector3();
   const wantPos = new THREE.Vector3();
   const wantLook = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  /** How far the picture is slid aside to keep the stop clear of its card, in fractions of the screen. */
+  const frame = { x: 0, y: 0 };
+  let showcase = 0;
+  function updateFrame(dt: number, active: boolean) {
+    const w = innerWidth;
+    const h = innerHeight;
+    // The card is a side panel on wide screens and a bottom sheet on phones.
+    const sheet = w <= 640;
+    const k = 1 - Math.exp(-3 * dt);
+    frame.x += ((active && !sheet ? Math.min(0.17, 210 / w) : 0) - frame.x) * k;
+    frame.y += ((active && sheet ? 0.2 : 0) - frame.y) * k;
+    if (Math.abs(frame.x) + Math.abs(frame.y) < 5e-4) {
+      if (camera.view?.enabled) camera.clearViewOffset();
+    } else camera.setViewOffset(w, h, frame.x * w, frame.y * h, w, h);
+  }
   function updateCamera(dt: number, t: number) {
     let k = 1.5;
-    if (state === 'intro') {
+    // Parked at a stop: swing round to show what is there, until the rider takes over again.
+    const stop = state === 'play' && openIndex !== null && !openManual && !autopilot && !input.throttle && !input.steer ? rts[openIndex] : null;
+    showcase = stop ? showcase + dt : 0;
+    updateFrame(dt, showcase > 0.25);
+    if (stop && showcase > 0.25) {
+      const portrait = camera.aspect < 0.8;
+      const dir = side.copy(stop.pad).normalize();
+      const drift = reducedMotion ? 0 : Math.sin(showcase * 0.22) * 1.1;
+      const across = (portrait ? 3.4 : 5.4) + drift;
+      const from = RING_RADIUS + 3.8 - (portrait ? 13 : 9.6);
+      wantPos.set(dir.x * from + dir.z * across, portrait ? 5 : 3.9, dir.z * from - dir.x * across);
+      wantLook.copy(dir).multiplyScalar(RING_RADIUS + 2.7).setY(1.75);
+      k = 2.2;
+    } else if (state === 'intro') {
       // Slow orbit that opens with the sunset on the right, clear of the intro card.
-      const a = INTRO_ANGLE - t * 0.035;
+      const a = INTRO_ANGLE - (reducedMotion ? 0 : t * 0.035);
       wantPos.set(Math.sin(a) * 33, 10, Math.cos(a) * 33);
       wantLook.set(0, 3, 0);
     } else {
@@ -411,7 +498,7 @@ export function startValley(ui: UI) {
   function step(dt: number, t: number) {
     const drive = state === 'play' && !ui.classicOpen ? readDrive(dt) : { throttle: 0, steer: 0, jump: false };
     rider.update(dt, drive, colliders, PLAY_RADIUS);
-    poseBike(dt);
+    poseBike(dt, drive.throttle);
 
     if (state === 'play') {
       checkStations();
@@ -426,17 +513,20 @@ export function startValley(ui: UI) {
         dustTimer = 0;
         rearWheel.set(0, 0.15, -0.95);
         bike.root.localToWorld(rearWheel);
-        particles.emit(rearWheel, '#d9bf98', 1, { speed: 0.8, up: 1.2, gravity: -0.6, life: 0.8, size: 0.13, drag: 1.5 });
+        dust.emit(rearWheel, '#e6c396', 1, { speed: 0.7, up: 0.9, gravity: -0.5, life: 1.1, size: 0.34, drag: 1.5 });
       }
     }
     if (rider.landing > 0.95) {
       landingPos.set(rider.pos.x, 0.1, rider.pos.z);
-      particles.emit(landingPos, '#d9bf98', 14, { speed: 3, up: 1.5, gravity: 2, life: 0.6, size: 0.14, drag: 2 });
+      dust.emit(landingPos, '#e6c396', 12, { speed: 3, up: 0.9, gravity: 0.6, life: 0.8, size: 0.42, drag: 2.4 });
     }
 
     if (targetRing.visible) targetRing.scale.setScalar(1 + Math.sin(t * 6) * 0.12);
     for (const st of rts) {
       st.prop.update?.(t);
+      // The marker shrinks away while its stop is on show.
+      const size = st === rts[openIndex ?? -1] ? 0 : 1;
+      st.marker.scale.setScalar(Math.max(1e-3, st.marker.scale.x + (size - st.marker.scale.x) * Math.min(1, dt * 6)));
       st.marker.rotation.y = t * 1.6;
       st.marker.position.y = 3.1 + Math.sin(t * 2 + st.pad.x) * 0.15;
       if (st.beamMesh.visible) {
@@ -457,6 +547,8 @@ export function startValley(ui: UI) {
     }
     world.update(t);
     particles.update(dt);
+    dust.update(dt);
+    nature.rider.value.set(rider.pos.x, rider.pos.z, clamp(1 - rider.y * 2, 0, 1));
     updateCamera(dt, t);
     avatar.update(dt, t);
   }
@@ -485,9 +577,10 @@ export function startValley(ui: UI) {
   document.fonts?.ready.then(layoutAvatar);
   introCard.addEventListener('animationend', layoutAvatar);
 
-  // Slow device? Trade resolution first, then the bloom, rather than drop frames.
+  // Slow device? Trade the finest pixels first, then grass, resolution and bloom, rather than drop frames.
   let slowTime = 0;
   let sampleFrames = 0;
+  let thinned = false;
   function watchFrameRate(rawDt: number) {
     if (rawDt > 0.25) return; // tab was in the background
     slowTime += rawDt;
@@ -495,7 +588,11 @@ export function startValley(ui: UI) {
     const fps = sampleFrames / slowTime;
     slowTime = sampleFrames = 0;
     if (fps > 42) return;
-    if (pixelRatio > 1) pixelRatio = Math.max(1, pixelRatio - 0.5);
+    if (pixelRatio > 1.5) pixelRatio -= 0.5;
+    else if (!thinned) {
+      thinned = true;
+      world.setGrassDensity(0.4);
+    } else if (pixelRatio > 1) pixelRatio = 1;
     else if (composer) {
       composer.dispose();
       composer = null;
@@ -530,5 +627,4 @@ export function startValley(ui: UI) {
     if (state === 'play') labels.render(scene, camera);
   });
   document.body.classList.add('ready');
-  ui.focusStart();
 }

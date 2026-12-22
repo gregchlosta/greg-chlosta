@@ -23,7 +23,8 @@ All text, links and station colours live in [`src/content.ts`](src/content.ts).
 | --- | --- |
 | `src/main.ts` | Entry point, WebGL detection, lazy-loads the 3D scene |
 | `src/valley.ts` | Scene setup, bloom composer, stations, camera, game loop |
-| `src/world.ts` | Terrain, sky, Rockies, Calgary skyline, forest, campfire |
+| `src/world.ts` | Terrain, sky and clouds, Rockies, Calgary skyline, forest, campfire |
+| `src/nature.ts` | Ground, grass, flowers, spruce and flame: geometry and shaders |
 | `src/models.ts` | Bike, car and the 8 station props |
 | `src/avatar.ts` | Greg's cartoon 3D head on the landing screen (follows the pointer, blinks) |
 | `src/rider.ts` | Arcade bike physics |

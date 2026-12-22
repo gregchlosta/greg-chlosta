@@ -6,7 +6,7 @@
   --line: rgba(255, 255, 255, 0.12);
   --accent: #fb923c;
   --accent-2: #e11d48;
-  --radius: 6px;
+  --radius: 8px;
   --gutter: max(16px, env(safe-area-inset-left));
   --display: 'JetBrains Mono', ui-monospace, Menlo, monospace;
   --green: #4ade80;
@@ -108,15 +108,20 @@ a {
   align-items: center;
   gap: 8px;
   padding: 7px 13px 7px 9px;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid var(--line);
-  background: rgba(14, 16, 26, 0.7);
+  background: rgba(14, 16, 26, 0.72);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   font: 600 13px/1 var(--display);
   letter-spacing: 0.02em;
   white-space: nowrap;
   transition: border-color 0.2s, background 0.2s, opacity 0.3s;
+}
+
+.world-label.hidden {
+  opacity: 0 !important;
+  pointer-events: none;
 }
 
 .world-label:hover,
@@ -192,7 +197,7 @@ a {
   border: 1px solid var(--line);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.7);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 30px 80px -20px rgba(0, 0, 0, 0.7);
   font: 400 14px/1.6 var(--display);
 }
 
@@ -328,7 +333,7 @@ a {
   align-items: center;
   gap: 10px;
   padding: 11px 16px;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid transparent;
   font: 700 14px/1 var(--display);
   transition: transform 0.15s ease, box-shadow 0.2s ease, background 0.2s;
@@ -337,6 +342,11 @@ a {
 .btn svg {
   width: 18px;
   height: 18px;
+  transition: transform 0.18s ease;
+}
+
+.btn.primary:hover svg {
+  transform: translateX(3px);
 }
 
 .btn.primary {
@@ -424,7 +434,7 @@ kbd {
   flex-direction: column;
   gap: 4px;
   padding: 10px 16px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--panel);
   border: 1px solid var(--line);
   backdrop-filter: blur(10px);
@@ -447,18 +457,19 @@ kbd {
 
 .chip {
   padding: 10px 14px;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid var(--line);
   background: var(--panel);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   font: 600 13px/1 var(--display);
   white-space: nowrap;
-  transition: background 0.2s;
+  transition: background 0.2s, border-color 0.2s;
 }
 
 .chip:hover {
   background: rgba(30, 33, 50, 0.9);
+  border-color: rgba(255, 255, 255, 0.24);
 }
 
 .progress {
@@ -470,7 +481,7 @@ kbd {
   align-items: center;
   gap: 14px;
   padding: 10px 16px;
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: var(--panel);
   border: 1px solid var(--line);
   backdrop-filter: blur(10px);
@@ -484,22 +495,58 @@ kbd {
 }
 
 .dot {
+  position: relative;
   width: 14px;
   height: 14px;
   padding: 0;
   border-radius: 50%;
   border: 2px solid var(--c);
   background: transparent;
-  transition: background 0.3s, transform 0.2s;
+  transition: background 0.3s, transform 0.2s, box-shadow 0.25s;
 }
 
-.dot:hover {
+.dot:hover,
+.dot.active {
   transform: scale(1.25);
+}
+
+.dot.active {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 35%, transparent);
 }
 
 .dot.done {
   background: var(--c);
   box-shadow: 0 0 10px var(--c);
+}
+
+.dot.done.active {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 35%, transparent), 0 0 12px var(--c);
+}
+
+@media (hover: hover) {
+  .dot::after {
+    content: attr(data-label);
+    position: absolute;
+    bottom: calc(100% + 12px);
+    left: 50%;
+    translate: -50% 4px;
+    padding: 5px 8px;
+    border-radius: 5px;
+    border: 1px solid var(--line);
+    background: rgba(14, 16, 26, 0.94);
+    color: var(--ink);
+    font: 600 11px/1 var(--display);
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.16s ease, translate 0.16s ease;
+  }
+
+  .dot:hover::after,
+  .dot:focus-visible::after {
+    opacity: 1;
+    translate: -50% 0;
+  }
 }
 
 .progress-text {
@@ -550,12 +597,12 @@ kbd {
   overflow-y: auto;
   padding: 24px 24px 22px;
   border-radius: var(--radius);
-  background: var(--panel);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--c) 11%, transparent) 0%, transparent 96px), var(--panel);
   border: 1px solid var(--line);
   border-top: 3px solid var(--c);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 30px 60px -20px rgba(0, 0, 0, 0.6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 30px 60px -20px rgba(0, 0, 0, 0.65);
   transform: translate(24px, -50%);
   opacity: 0;
   visibility: hidden;
@@ -642,7 +689,7 @@ kbd {
   align-items: center;
   gap: 8px;
   padding: 9px 13px;
-  border-radius: 4px;
+  border-radius: 6px;
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid var(--line);
   text-decoration: none;
@@ -670,20 +717,26 @@ kbd {
   width: 100%;
   margin-top: 20px;
   padding: 13px 16px;
-  border-radius: 12px;
+  border-radius: 6px;
   border: 1px solid color-mix(in srgb, var(--c) 50%, transparent);
   background: color-mix(in srgb, var(--c) 16%, transparent);
   font: 600 14px/1 var(--display);
-  transition: background 0.2s;
+  transition: background 0.2s, border-color 0.2s;
 }
 
 .next:hover {
   background: color-mix(in srgb, var(--c) 28%, transparent);
+  border-color: color-mix(in srgb, var(--c) 75%, transparent);
 }
 
 .next svg {
   width: 17px;
   height: 17px;
+  transition: transform 0.18s ease;
+}
+
+.next:hover svg {
+  transform: translateX(3px);
 }
 
 /* ---------- Toast & confetti ---------- */
@@ -697,7 +750,7 @@ kbd {
   display: flex;
   align-items: center;
   gap: 12px;
-  border-radius: 14px;
+  border-radius: var(--radius);
   background: var(--panel-solid);
   border: 1px solid var(--line);
   box-shadow: 0 20px 40px -12px rgba(0, 0, 0, 0.5);
@@ -718,7 +771,7 @@ kbd {
   flex: none;
   padding: 8px 12px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   font: 600 13px/1 var(--display);
 }
@@ -1017,6 +1070,11 @@ kbd {
   }
 
   .card-open .progress,
+  /* Keep the hint clear of the hop button. */
+  .hint:has(+ .hop) {
+    right: 80px;
+  }
+
   .card-open .hop,
   .card-open .hint {
     opacity: 0;

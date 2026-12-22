@@ -22,7 +22,7 @@ export interface EmitOptions {
 
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
 
-/** One instanced mesh shared by every effect: dust, bursts, sparkles. */
+/** One instanced mesh per look: solid confetti for discoveries, soft puffs for dust. */
 export class Particles {
   private readonly mesh: THREE.InstancedMesh;
   private readonly items: Particle[] = [];
@@ -33,8 +33,13 @@ export class Particles {
   private readonly s = new THREE.Vector3();
   private readonly c = new THREE.Color();
 
-  constructor(scene: THREE.Scene, count = 260) {
-    this.mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshBasicMaterial({ toneMapped: false }), count);
+  /** Grow and fade like smoke instead of shrinking like confetti. */
+  private readonly swell: boolean;
+
+  constructor(scene: THREE.Scene, { count = 260, material, swell = false }: { count?: number; material?: THREE.Material; swell?: boolean } = {}) {
+    this.swell = swell;
+    const geometry = new THREE.IcosahedronGeometry(1, swell ? 3 : 0);
+    this.mesh = new THREE.InstancedMesh(geometry, material ?? new THREE.MeshBasicMaterial({ toneMapped: false }), count);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     for (let i = 0; i < count; i++) {
@@ -86,7 +91,8 @@ export class Particles {
         p.pos.y = 0.05;
         p.vel.y *= -0.4;
       }
-      this.s.setScalar(p.size * (1 - p.life / p.max));
+      const u = p.life / p.max;
+      this.s.setScalar(p.size * (this.swell ? Math.sqrt(u) * Math.min(1, (1 - u) * 2.2) : 1 - u));
       this.mesh.setMatrixAt(i, this.m.compose(p.pos, this.q, this.s));
     }
     this.mesh.instanceMatrix.needsUpdate = true;
