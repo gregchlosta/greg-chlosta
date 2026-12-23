@@ -28,6 +28,15 @@ export class Rider {
     public heading: number,
   ) {}
 
+  /** Back to a standstill at the given spot. */
+  reset(x: number, z: number, heading: number) {
+    this.pos.set(x, 0, z);
+    this.heading = heading;
+    this.speed = this.steerSmooth = this.y = this.vy = this.landing = this.slope = this.climb = 0;
+    this.grounded = true;
+    this.bumped = false;
+  }
+
   update(dt: number, input: DriveInput, colliders: Collider[], radius: number, groundAt: (x: number, z: number) => number) {
     const fromX = this.pos.x;
     const fromZ = this.pos.z;

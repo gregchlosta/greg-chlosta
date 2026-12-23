@@ -345,6 +345,13 @@ export class SoundRig {
     },
   };
 
+  /** Far-off thump, then the crackle of falling sparks. */
+  firework() {
+    this.tone(120, { dur: 0.4, to: 46, gain: 0.2, type: 'triangle', wet: 0.7 });
+    this.noise({ dur: 0.55, freq: 1300, to: 240, q: 0.5, gain: 0.4, wet: 0.9 });
+    for (let i = 0; i < 12; i++) this.noise({ at: 0.25 + Math.random() * 0.8, dur: 0.02, freq: 3800 + Math.random() * 2600, q: 2, gain: 0.08 * Math.random(), attack: 0.001, wet: 0.5 });
+  }
+
   /** Everything is fixed. */
   fanfare() {
     const chords = [[392, 494, 587], [440, 554, 659], [523, 659, 784, 1047]];

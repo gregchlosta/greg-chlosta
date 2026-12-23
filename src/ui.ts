@@ -1,5 +1,6 @@
 import type { JobState } from './quest';
-import { contactLinks, profile, stations, type IconName, type Link, type Station } from './content';
+import { loadProgress } from './save';
+import { contactLinks, ending, profile, projects, stations, type IconName, type Link, type Station } from './content';
 
 const ICONS: Record<IconName | 'arrow' | 'close' | 'sound', string> = {
   sound:
@@ -30,6 +31,10 @@ export interface CardInfo {
 
 export interface UIHandlers {
   start(): void;
+  /** Break everything again and ride from the beginning. */
+  restart(): void;
+  /** Watch the closing flight again. */
+  ending(): void;
   travel(index: number): void;
   /** Ride to the missing part for this stop. */
   fetch(index: number): void;
@@ -43,7 +48,7 @@ export interface UIHandlers {
 const touch = matchMedia('(pointer: coarse)').matches;
 
 export class UI {
-  handlers: UIHandlers = { start() {}, travel() {}, fetch() {}, closeCard() {}, openContact() {}, hop() {}, sound() {}, classicChanged() {} };
+  handlers: UIHandlers = { start() {}, restart() {}, ending() {}, travel() {}, fetch() {}, closeCard() {}, openContact() {}, hop() {}, sound() {}, classicChanged() {} };
   classicOpen = false;
   cardOpen = false;
 
@@ -78,6 +83,12 @@ export class UI {
       switch (el.dataset.action) {
         case 'start':
           this.handlers.start();
+          break;
+        case 'restart':
+          this.handlers.restart();
+          break;
+        case 'ending':
+          this.handlers.ending();
           break;
         case 'classic':
           this.showClassic(true);
@@ -123,12 +134,15 @@ export class UI {
       }
       if (e.key !== 'Escape') return;
       if (this.classicOpen && this.canLeaveClassic) this.hideClassic();
-      else if (this.cardOpen) this.handlers.closeCard();
+      else if (this.cardOpen || document.body.classList.contains('finale')) this.handlers.closeCard();
     });
   }
 
   private template() {
     const year = new Date().getFullYear();
+    const saved = loadProgress();
+    const n = saved?.fixed.length ?? 0;
+    const all = stations.length;
     const keys = touch
       ? 'Tap anywhere to ride there · tap a label to visit a stop'
       : '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows · <kbd>Space</kbd> hop · click to go';
@@ -143,9 +157,10 @@ export class UI {
             <p class="out">${profile.intro.replace('AI', '<strong>AI</strong>')}</p>
             <p class="cmd">ls ~/contact</p>
             <div class="term-links">${contactLinks.map(linkHtml).join('')}</div>
-            <p class="cmd">./ride.sh <span class="comment"># ${stations.length} stops, a motorbike, no cars harmed</span></p>
+            <p class="cmd">./ride.sh <span class="comment"># ${saved ? (n === all ? `all ${all} fixed, still running` : `welcome back, ${n} of ${all} fixed`) : `${all} stops, a motorbike, no cars harmed`}</span></p>
             <div class="intro-actions">
-              <button type="button" class="btn primary" data-action="start">[ play ] ${ICONS.arrow}</button>
+              <button type="button" class="btn primary" data-action="start">[ ${saved ? 'continue' : 'play'} ] ${ICONS.arrow}</button>
+              ${saved ? '<button type="button" class="btn ghost" data-action="restart">start over</button>' : ''}
               <button type="button" class="btn ghost" data-action="classic">cat everything.md</button>
             </div>
             <p class="keys">${keys}</p>
@@ -183,7 +198,7 @@ export class UI {
       <p class="hud hint">${keys}</p>
       ${touch ? `<button type="button" class="hud hop" data-action="hop" aria-label="Hop">Hop</button>` : ''}
 
-      <aside class="card" role="dialog" aria-modal="false" aria-hidden="true" aria-labelledby="card-title"></aside>
+      <aside class="card" tabindex="-1" role="dialog" aria-modal="false" aria-hidden="true" aria-labelledby="card-title"></aside>
       <div class="toast" role="status" aria-live="polite"></div>
       <section class="classic" hidden aria-label="Text portfolio view">${this.classicTemplate(year)}</section>
     `;
@@ -274,6 +289,42 @@ export class UI {
     this.card.classList.remove('show');
     void this.card.offsetWidth; // restart the entrance animation
     this.card.classList.add('show');
+  }
+
+  /** The closing card, over the flight across the finished valley. */
+  openEnding() {
+    this.cardOpen = true;
+    this.cardIndex = -1;
+    document.body.classList.add('card-open');
+    this.card.style.setProperty('--c', 'var(--green)');
+    this.card.innerHTML = `
+      <button type="button" class="card-close" data-action="close-card" aria-label="Close">${ICONS.close}</button>
+      <p class="tag"><span class="tag-dot"></span>// ${ending.tag} <span class="tag-count">[${stations.length}/${stations.length}]</span></p>
+      <h2 id="card-title">${ending.title}</h2>
+      <p class="blurb">${ending.text}</p>
+      ${
+        projects.length
+          ? `<h3 class="projects-title">Things I've built</h3><ul class="projects">${projects
+              .map((p) => {
+                const body = `<strong>${p.title}</strong><span>${p.text}</span>`;
+                return `<li>${p.href ? `<a href="${p.href}"${extAttrs(p.href)}>${body}</a>` : `<div>${body}</div>`}</li>`;
+              })
+              .join('')}</ul>`
+          : ''
+      }
+      <div class="links">${contactLinks.map(linkHtml).join('')}</div>
+      <button type="button" class="next" data-action="close-card">keep riding ${ICONS.arrow}</button>
+      <button type="button" class="restart" data-action="restart">start over</button>`;
+    this.card.setAttribute('aria-hidden', 'false');
+    this.card.scrollTop = 0;
+    this.card.classList.add('show');
+    this.card.focus({ preventScroll: true });
+  }
+
+  /** Clears the screen for the closing flight. */
+  setFinale(on: boolean) {
+    document.body.classList.toggle('finale', on);
+    if (on) this.toastEl.classList.remove('show');
   }
 
   closeCard() {

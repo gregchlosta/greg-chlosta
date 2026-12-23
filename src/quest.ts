@@ -148,6 +148,33 @@ export function createQuest(scene: THREE.Scene, bike: THREE.Object3D, props: THR
     carrying: () => cargo.map((p) => p.station),
     /** Where the part is right now (the bug does not sit still), and whether it takes a jump. */
     locate: (station: number) => ({ at: parts[station].model.position, air: parts[station].home.y > 1 }),
+    /** Puts a part and its stop straight into a state, without the show: for saved games and starting over. */
+    restore(station: number, state: 'broken' | 'carrying' | 'fixed') {
+      const p = parts[station];
+      const fixed = state === 'fixed';
+      deliveries = deliveries.filter((d) => d.part !== p);
+      if (cargo.includes(p)) cargo.splice(cargo.indexOf(p), 1);
+      p.state = state;
+      p.repair = fixed ? 1 : 0;
+      p.aura.visible = state === 'broken';
+      p.model.visible = !fixed;
+      p.model.rotation.set(0, 0, 0);
+      if (state === 'carrying') {
+        rack.add(p.model);
+        p.model.position.set(0, 0.12 + cargo.length * 0.32, 0);
+        p.model.scale.setScalar(0.5);
+        cargo.push(p);
+      } else {
+        scene.add(p.model);
+        p.model.position.copy(p.home);
+        p.model.scale.setScalar(1.3);
+      }
+      if (stations[station].id === 'trail') {
+        trailRamp.boards.visible = trailRamp.open = fixed;
+        trailRamp.built = fixed ? 1 : 0;
+        trailRamp.boards.position.y = 0;
+      }
+    },
     /** Called on pulling up at a stop: hands the part over if it is on board. */
     arrive(station: number) {
       const p = parts[station];

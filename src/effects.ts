@@ -18,6 +18,8 @@ export interface EmitOptions {
   life: number;
   size: number;
   drag?: number;
+  /** Fly out evenly in every direction, like a firework; `up` is ignored. */
+  burst?: boolean;
 }
 
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -61,7 +63,8 @@ export class Particles {
       const r = o.speed * Math.sqrt(Math.random());
       p.alive = true;
       p.pos.copy(at);
-      p.vel.set(Math.cos(a) * r, o.up * (0.5 + Math.random() * 0.5), Math.sin(a) * r);
+      if (o.burst) p.vel.randomDirection().multiplyScalar(o.speed * (0.75 + Math.random() * 0.25));
+      else p.vel.set(Math.cos(a) * r, o.up * (0.5 + Math.random() * 0.5), Math.sin(a) * r);
       p.life = 0;
       p.max = o.life * (0.7 + Math.random() * 0.6);
       p.size = o.size * (0.6 + Math.random() * 0.8);

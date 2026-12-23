@@ -162,3 +162,20 @@ export const stations: Station[] = [
     links: contactLinks,
   },
 ];
+
+export interface Project {
+  title: string;
+  /** One line: what it is and the problem it solved. */
+  text: string;
+  href?: string;
+}
+
+/** Shown on the closing card once everything is fixed. The section stays hidden while this is empty. */
+export const projects: Project[] = [];
+
+export const ending = {
+  tag: 'All fixed',
+  title: 'You are the guy.',
+  text:
+    "Eight broken things, one motorbike, and you put every one of them back together. If you've got something that needs building or fixing, I'd love to hear about it.",
+};

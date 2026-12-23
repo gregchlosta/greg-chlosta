@@ -850,6 +850,86 @@ kbd {
   transform: translateX(3px);
 }
 
+/* ---------- The ending ---------- */
+.finale .progress,
+.finale .cargo,
+.finale .hint,
+.finale .hop,
+.finale .labels {
+  opacity: 0;
+  visibility: hidden;
+  transition-delay: 0s;
+}
+
+.card:focus {
+  outline: none;
+}
+
+/* With the bottom bar gone there is room for a taller card. */
+@media (min-width: 641px) {
+  .finale .card {
+    max-height: calc(100vh - 124px);
+  }
+}
+
+.projects-title {
+  margin: 20px 0 0;
+  font: 600 12px/1 var(--display);
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.projects {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.projects a,
+.projects div {
+  display: grid;
+  gap: 4px;
+  padding: 11px 13px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 14px;
+  line-height: 1.45;
+  text-decoration: none;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.projects a:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: var(--c);
+}
+
+.projects strong {
+  font: 700 14px/1.3 var(--display);
+}
+
+.projects span {
+  color: var(--muted);
+}
+
+.restart {
+  display: block;
+  margin: 12px auto 0;
+  padding: 6px 10px;
+  border: 0;
+  background: none;
+  font: 600 13px/1 var(--display);
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.restart:hover {
+  color: var(--ink);
+}
+
 /* ---------- Toast & confetti ---------- */
 .toast {
   position: absolute;
